@@ -68,24 +68,32 @@ jobs:
           target: artifacts
           outputs: type=local,dest=dist
 
-      - name: Verify built artifacts exist
-        run: |
-          ls -l dist
-          test -n "$(find dist -maxdepth 1 -type f \( -name '*.whl' -o -name '*.tar.gz' \))"
-
       - name: Install packaging checks
         run: python -m pip install --upgrade pip twine
 
       - name: Validate package metadata
-        run: python -m twine check dist/*
+        run: python -m twine check --strict dist/*.whl dist/*.tar.gz
 
-      - name: Smoke test built wheel
+      - name: Smoke test installed wheel
         run: |
-          python -m pip install --force-reinstall dist/*.whl
+          python -m venv "$RUNNER_TEMP/loopr-venv"
+          source "$RUNNER_TEMP/loopr-venv/bin/activate"
+          python -m pip install dist/*.whl
+          cd "$(mktemp -d)"
           loopr --version
+          python -m doctest "$GITHUB_WORKSPACE/README.md"
+          python -m loopr.example_data --output-dir example
           loopr rank \
-            --matches examples/quickstart/matches.csv \
-            --participants examples/quickstart/participants.csv \
-            --appearances examples/quickstart/appearances.csv \
-            --output /tmp/rankings.csv
-          test -s /tmp/rankings.csv
+            --matches example/matches.csv \
+            --participants example/participants.csv \
+            --appearances example/appearances.csv \
+            --now-ts 1703520800 \
+            --output rankings.csv
+          python - <<'PYTHON'
+          import polars as pl
+
+          rankings = pl.read_csv("rankings.csv")
+          played = pl.read_csv("example/appearances.csv")["entity_id"].unique()
+          assert sorted(rankings["entity_id"]) == sorted(played)
+          assert rankings["score"].is_sorted(descending=True)
+          PYTHON
