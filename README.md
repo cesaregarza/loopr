@@ -1,5 +1,7 @@
 # LOOPR
 
+**Ranks individuals from team-level event results.**
+
 `loopr` is a domain-agnostic ranking library for event-based competition data.
 It is built for the common real-world case where outcomes are recorded for
 groups or teams, but the thing you actually want to rank is individuals. Give
