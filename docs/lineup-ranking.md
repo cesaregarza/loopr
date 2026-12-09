@@ -57,6 +57,8 @@ The IPL sample included 347 decisive games with reported players. Six games with
 
 All five calibrated temperatures hit the lower bound. The lineup model's paired difference from PageRank was **−0.00172** in log loss (95% interval **−0.00515 to +0.00144**) and **−0.00086** in Brier (**−0.00256 to +0.00072**). An even forecast gives 0.69315 and 0.25. This sample cannot establish a forecasting advantage. The sport, last-known rosters and absence of real individual skill labels limit what transfers to Splatoon. The team outcome data come from Cricsheet under ODC Attribution 1.0. [Cricsheet IPL JSON](https://cricsheet.org/downloads/ipl_json.zip) and [data license](https://cricsheet.org/licensing/).
 
+A subsequent independent experiment tests neutral inputs for unrated players and the full trained matchup contrast. [BT forecast results](bt-matchup-forecasts.md).
+
 ## End-to-end time
 
 The table gives median milliseconds for the public one-shot API using the default event-strength calculation and actual appearances. Each method had one warm-up and eight timed calls. The order alternated within the PR. The exact main revision ran separately in the same environment. Wall time includes input validation, event weighting, connectivity, player scoring and output construction.

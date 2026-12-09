@@ -148,6 +148,26 @@ simulations the lineup fit recovered individual skill more accurately, while tea
 forecast accuracy varied with the schedule.
 [See the benchmark results and model specification.](docs/lineup-ranking.md)
 
+## One-parameter Bradley–Terry forecasts
+
+Use the player log scores and the two expected rosters to calculate a pre-match
+margin. Each unrated roster slot contributes one unit of team strength, the same
+as a player with a neutral log score. The quickstart rankings illustrate two cold starts.
+
+```pycon
+>>> from loopr import bt_matchup_margin
+>>> scores = dict(rankings.select("entity_id", "score").iter_rows())
+>>> bt_matchup_margin(scores, [9001], [9002])
+0.0
+>>> bt_matchup_margin(scores, [42, 9001], [7, 9002]) > 0
+True
+
+```
+
+To forecast a win for side A, use `scipy.special.expit(alpha * margin)`. Fit the
+single slope `alpha` on an earlier set of games with the same roster convention.
+[Forecast experiments and calibration example](docs/bt-matchup-forecasts.md).
+
 ## Recommended Defaults
 
 For most users, the right starting point is:

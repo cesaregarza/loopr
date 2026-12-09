@@ -34,6 +34,8 @@ patterns, engine behavior, and analysis features.
   - domain-agnostic workflow with Sendou Plus as the first reference example
 - [lineup-ranking.md](lineup-ranking.md)
   - whole-lineup scoring, individual skill recovery and held-out BT forecasts
+- [bt-matchup-forecasts.md](bt-matchup-forecasts.md)
+  - forecasting with unrated players, chronological benchmarks and calibration checks
 - [ablations.md](ablations.md)
   - how to compare modeling ingredients cleanly
   - suggested ablation families, metrics, table shapes, and a default grid

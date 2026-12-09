@@ -62,7 +62,7 @@ def add_lineup_effects(design, mdf):
     return hstack((design, extras), format="csr")
 
 
-def dense_lineup_oracle(matches, player_ids):
+def dense_lineup_fit(matches, player_ids):
     """Build and solve the normal equations independently for small benchmark inputs."""
     positions = {player: i for i, player in enumerate(player_ids)}
     games = list(matches.select("winners", "losers", "weight").iter_rows())
@@ -85,7 +85,9 @@ def dense_lineup_oracle(matches, player_ids):
                 X[row, col] += sign
     weights = np.array([game[2] for game in games])
     system = np.eye(X.shape[1]) + X.T @ (weights[:, None] * X) / 4
-    return solve(system, X.T @ weights / 2, assume_a="pos")[: len(positions)]
+    coefficients = solve(system, X.T @ weights / 2, assume_a="pos")
+    effects = {tuple(sorted(side)): coefficients[i] for side, i in squad_index.items()}
+    return coefficients[: len(positions)], effects
 
 
 def solve_joint_bt(design, weights):
@@ -175,7 +177,7 @@ def evaluate_windows(windows, name, seed, abilities, games, fits, verify):
             assert set(data) == set(scores[verify])
             max_error = max(abs(v - scores[verify][i]) for i, v in data.items())
             assert max_error < 1e-8
-            expected = dict(zip(ids, dense_lineup_oracle(mdf, ids) * decay))
+            expected = dict(zip(ids, dense_lineup_fit(mdf, ids)[0] * decay))
             dense_error = max(
                 abs(score - expected[player]) for player, score in data.items()
             )

@@ -18,9 +18,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("results", type=Path)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument(
+        "--methods",
+        nargs="+",
+        default=("pagerank", "teammate", "joint_bt", "lineup", "lineup_effects"),
+    )
     args = parser.parse_args()
     logging.disable(logging.WARNING)
-    methods = ("pagerank", "teammate", "joint_bt", "lineup", "lineup_effects")
+    methods = args.methods
     records = defaultdict(list)
     with (args.results / "forecasts.csv").open() as f:
         for row in csv.DictReader(f):
@@ -88,9 +93,9 @@ def main():
             for k in ("alpha_error", "max_probability_error")
         ),
     )
+    first = "mixed" if "mixed" in checks else next(iter(checks))
     print(
-        "Recurring-squad clipped loss",
-        *(checks["mixed"][m]["clipped_log_loss"] for m in methods),
+        first, "clipped loss", *(checks[first][m]["clipped_log_loss"] for m in methods)
     )
 
 

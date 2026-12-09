@@ -156,6 +156,10 @@ def delta_interval(differences, groups):
 
 
 def read_ipl(archive):
+    return read_cricket(archive, date(2021, 1, 1), date(2026, 1, 1))
+
+
+def read_cricket(archive, start, end, season_start_month=1):
     """Return signed lineups in stable franchise order, only for decisive games."""
     rows, skipped = [], Counter()
     with ZipFile(archive) as files:
@@ -164,19 +168,18 @@ def read_ipl(archive):
                 continue
             record = json.loads(files.read(name))["info"]
             day = date.fromisoformat(record["dates"][0])
-            if not 2021 <= day.year <= 2025:
+            if not start <= day < end:
                 continue
             teams = sorted(record["teams"])
             if len(teams) != 2 or record["outcome"].get("winner") not in teams:
                 skipped["no outright winner"] += 1
                 continue
-            people = record["registry"]["people"]
-            squads = [
-                tuple(int(people[p], 16) for p in record["players"][t]) for t in teams
-            ]
-            if not all(squads):
+            players = record.get("players", {})
+            if not all(players.get(t) for t in teams):
                 skipped["empty lineup"] += 1
                 continue
+            people = record["registry"]["people"]
+            squads = [tuple(int(people[p], 16) for p in players[t]) for t in teams]
             ids = [
                 int.from_bytes(hashlib.sha256(t.encode()).digest()[:7], "big")
                 for t in teams
@@ -187,7 +190,7 @@ def read_ipl(archive):
             rows.append(
                 Match(
                     ts,
-                    day.year,
+                    day.year - int(day.month < season_start_month),
                     int(Path(name).stem),
                     *ids,
                     *squads,
@@ -198,16 +201,21 @@ def read_ipl(archive):
 
 
 def ipl_windows(rows):
+    yield from cricket_windows(rows, date(2023, 1, 1), date(2024, 1, 1))
+
+
+def cricket_windows(rows, calibration_start, test_start):
     targets = defaultdict(list)
     for m in rows:
-        if m.event >= 2023:
-            day = datetime.fromtimestamp(m.ts, timezone.utc)
+        day = datetime.fromtimestamp(m.ts, timezone.utc)
+        if day.date() >= calibration_start:
             cut = int(day.replace(day=1 if day.day < 16 else 16).timestamp())
             targets[cut].append(m)
     for cutoff, games in sorted(targets.items()):
         history = [m for m in rows if m.ts < cutoff]
-        year = games[0].event
-        yield cutoff, year, "cal" if year == 2023 else "test", history, games
+        window_day = datetime.fromtimestamp(cutoff, timezone.utc).date()
+        phase = "cal" if window_day < test_start else "test"
+        yield cutoff, games[0].event, phase, history, games
 
 
 def previous_rosters(history):
