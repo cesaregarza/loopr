@@ -87,6 +87,16 @@ class ExposureLogOddsEngine:
         self.last_stage_timings: dict[str, float] | None = None
         self.last_connectivity_report: dict[str, Any] | None = None
 
+    def _replace_loo_inputs(
+        self, matches: pl.DataFrame | None = None, rho: np.ndarray | None = None,
+    ) -> None:
+        """Invalidate diagnostics when a new ranking (including an empty one) is ready."""
+        self._converted_matches_df = matches
+        self._last_rho = rho
+        self._loo_analyzer = None
+        self._loo_matches_df = None
+        self._loo_players_df = None
+
     def _connectivity_message(
         self,
         report: Any,
@@ -205,6 +215,8 @@ class ExposureLogOddsEngine:
                 "kept_entity_count": 0,
                 "dropped_entity_count": 0,
             }
+            self.last_result = None
+            self._replace_loo_inputs()
             return pl.DataFrame()
 
         connectivity_graph = prepare_graph_inputs(resolved)
@@ -247,7 +259,6 @@ class ExposureLogOddsEngine:
             active_entities=filtered_active_entities,
         )
         mdf = graph_inputs.matches
-        self._converted_matches_df = mdf
         stage_timings["match_preparation"] = time.perf_counter() - stage_start
         kept_entity_count = (
             connectivity_report.largest_component_entity_count
@@ -291,6 +302,8 @@ class ExposureLogOddsEngine:
             stage_timings["node_setup"] = time.perf_counter() - stage_start
             stage_timings["total"] = time.perf_counter() - start_time
             self.last_stage_timings = stage_timings
+            self.last_result = None
+            self._replace_loo_inputs()
             return pl.DataFrame()
         node_to_idx = graph_inputs.node_to_idx
         num_nodes = len(node_ids)
@@ -303,7 +316,6 @@ class ExposureLogOddsEngine:
             aggregated_metrics=entity_metrics,
             index_mapping=index_mapping,
         )
-        self._last_rho = rho
         stage_timings["node_setup"] = time.perf_counter() - stage_start
 
         # 5) Triplets for A_win (loser -> winner), then mirror for A_loss
@@ -420,6 +432,8 @@ class ExposureLogOddsEngine:
             stage_timings=stage_timings.copy(),
         )
 
+        self._replace_loo_inputs(mdf, rho)
+
         # Store tournament influence for analysis tools
         self.tournament_influence = tournament_influence
 
@@ -455,6 +469,7 @@ class ExposureLogOddsEngine:
         matches_df: pl.DataFrame | None = None,
         players_df: pl.DataFrame | None = None,
         force_rebuild: bool = False,
+        *, defer_solvers: bool = False,
     ) -> None:
         """
         Prepare LOO analyzer with pre-factorized solvers for fast repeated analysis.
@@ -466,6 +481,7 @@ class ExposureLogOddsEngine:
             matches_df: Optional matches DataFrame (uses internal converted if None)
             players_df: Optional players DataFrame (uses last ranking data if None)
             force_rebuild: Force rebuild even if analyzer exists
+            defer_solvers: Prepare each exact factorization on first use.
         """
         if self.last_result is None:
             raise ValueError(
@@ -500,18 +516,20 @@ class ExposureLogOddsEngine:
                 and self._loo_players_df is not None
                 and players_df.equals(self._loo_players_df)
             ):
+                if not defer_solvers:
+                    self._loo_analyzer.prepare_solvers()
                 self.logger.info(
                     "LOO analyzer already prepared, reusing existing infrastructure"
                 )
                 return
 
-        self.logger.info(
-            "Preparing LOO analyzer with pre-factorized solvers..."
-        )
+        self.logger.info("Preparing LOO analyzer...")
         from loopr.analysis.loo_analyzer import LOOAnalyzer
 
         start_time = time.time()
-        self._loo_analyzer = LOOAnalyzer(self, matches_df, players_df)
+        self._loo_analyzer = LOOAnalyzer(
+            self, matches_df, players_df, defer_solvers=defer_solvers
+        )
         self._loo_matches_df = matches_df
         self._loo_players_df = players_df
 
@@ -525,7 +543,8 @@ class ExposureLogOddsEngine:
         )
 
     def analyze_match_impact(
-        self, match_id: int, entity_id: int, include_teleport: bool = True
+        self, match_id: int, entity_id: int, include_teleport: bool = True,
+        *, score_tolerance: float | None = None,
     ) -> dict[str, Any]:
         """
         Analyze the impact of removing a match on an entity's score.
@@ -537,6 +556,8 @@ class ExposureLogOddsEngine:
             match_id: Match to analyze
             entity_id: Entity to check impact for
             include_teleport: Whether to include teleport vector changes
+            score_tolerance: Optional absolute log-score error target. Supplying a
+                positive tolerance requests adaptive iteration with an exact fallback.
 
         Returns:
             Dictionary with impact analysis
@@ -544,8 +565,13 @@ class ExposureLogOddsEngine:
         # Auto-prepare LOO analyzer if not ready
         if self._loo_analyzer is None:
             self.logger.info("LOO analyzer not prepared, initializing now...")
-            self.prepare_loo_analyzer()
+            self.prepare_loo_analyzer(defer_solvers=score_tolerance is not None)
 
+        if score_tolerance is not None:
+            return self._loo_analyzer.impact_of_match_on_entity_variant(
+                match_id, entity_id, include_teleport=include_teleport,
+                variant="adaptive", score_tolerance=score_tolerance,
+            )
         return self._loo_analyzer.impact_of_match_on_entity(
             match_id, entity_id, include_teleport
         )

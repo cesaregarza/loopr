@@ -245,6 +245,32 @@ So there are three distinct ideas here:
    - skip the exact sparse inverse application
    - approximate the inverse with a short series expansion
 
+### Removing a match with dangling columns
+
+A player with no outgoing edges redistributes their probability using the
+exposure prior. When the prior changes, **every previously dangling column**
+changes by the same vector `g = rho_new - rho`. This is a single rank-one
+correction `g d^T`, where `d` indicates columns already dangling before
+removal. A column made dangling by the removal is handled in the ordinary
+per-match update.
+
+After the per-match correction, let `s_star` be the solution with the original
+restart term and `y` the response to `g` through the same corrected system.
+The final solution is `s_star + c y`, where
+`c = (1 - alpha + alpha d^T s_star) / (1 - alpha d^T y)`. The prior update
+therefore needs only one extra right-hand side, regardless of the number of
+dangling columns. A match can affect players elsewhere in the graph even when
+they had no direct exposure to it.
+
+Removing a player's only match leaves that player isolated on the fixed node
+set. In each direction their stationary probability is proportional to their
+remaining prior. Evaluating the ratio of the two proportionality factors avoids
+losing precision at the exposure floor.
+
+These diagnostics use the fitted graph's nodes, weights, damping and smoothing.
+A model retrained with a new active set or recomputed event influence can answer
+a different question.
+
 ## The Perturbation Approximation
 
 The exact method still depends on applying `K^-1` to one or more right-hand sides.
@@ -296,6 +322,63 @@ That makes the perturbation method a good fit for:
 - fast candidate ranking before an exact final pass
 
 It is not the right choice if you need exact leave-one-out scores for every single event.
+
+### Four warm-start iterations
+
+The experimental `warm_start_4` variant starts with the fitted PageRank vector
+and applies the **updated** transition four times for each graph. The original
+sparse matrix and the match's column corrections apply the new transition to
+one vector at a time. Each query avoids a block solve and a small dense solve.
+The analyzer still prepares the shared sparse factorizations when it is created.
+
+For `0 <= alpha < 1`, the damped iteration contracts L1 distance by at most
+`alpha`. After step `t` the distance to the exact PageRank vector is bounded by
+`alpha / (1 - alpha) * ||x_t - x_(t-1)||_1`, up to floating-point error.
+The variant reports this separately for both PageRank vectors. A log score can
+amplify a small rank error when a player's probability is small.
+
+```python
+engine.prepare_loo_analyzer()
+analyzer = engine.get_loo_analyzer()
+impact = analyzer.impact_of_match_on_entity_variant(
+    match_id, entity_id, variant="warm_start_4"
+)
+win_rank_bound = impact["internals"]["win_pr_l1_bound"]
+```
+
+### Requesting a log-score tolerance
+
+Pass a positive absolute log-score tolerance to the public match-impact query.
+
+```python
+impact = engine.analyze_match_impact(match_id, entity_id, score_tolerance=0.001)
+details = impact["internals"]
+```
+
+The analyzer tries four to eight sparse propagation steps for each of the win
+and loss graphs. It rescales the retained source columns and subtracts only the
+removed match's edges. A short extrapolation along the previous step can reduce
+slowly decaying errors. It is accepted only when its residual shrinks in L1.
+
+For the affine PageRank map `F(x) = Q x + b`, write `r = F(x) - x`. The
+distance from `F(x)` to the fixed point is at most
+`alpha ||r||_1 / (1 - alpha)`. A second bound uses the positive restart vector.
+If `m b <= r <= M b`, multiplication by the nonnegative inverse
+`(I - Q)^-1` and then `Q` gives
+`m (s - b) <= s - F(x) <= M (s - b)`. The analyzer intersects the resulting
+coordinate bounds and maps them through each player's smoothed log term.
+
+Each graph receives half the requested error budget. When both pass,
+`score_error_bound` reports the sum of the two bounds in score units, up to
+floating-point precision. A graph that reaches the step limit uses the exact
+solver. `win_exact` and `loss_exact` identify that path and the combined
+approximation bound is then `None`. A player losing their last appearance uses
+the exact isolated-node calculation. Omitting the tolerance selects exact
+analysis directly. The first adaptive query caches row-oriented copies of
+the two sparse matrices and defers each exact factorization until a fallback
+or a later exact query uses it. Explicit `prepare_loo_analyzer()` prepares both
+exact solvers in advance. Refitting an engine invalidates its old diagnostics.
+The tolerance applies to log-transformed scores.
 
 ## Exact Versus Approximate Leave-One-Out
 

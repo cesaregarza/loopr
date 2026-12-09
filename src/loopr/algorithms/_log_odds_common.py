@@ -9,6 +9,7 @@ from loopr.core.constants import (
     LAMBDA_TARGET_FRACTION,
     LOSERS,
     SHARE,
+    TELEPORT_EPSILON,
     WEIGHT,
     WINNERS,
 )
@@ -115,7 +116,7 @@ def teleport_from_share(
     *,
     aggregated_metrics: pl.DataFrame | None = None,
     index_mapping: pl.DataFrame | None = None,
-    epsilon: float = 1e-12,
+    epsilon: float = TELEPORT_EPSILON,
 ) -> np.ndarray:
     """Build a normalized teleport vector from per-match exposure share."""
     rho = _metric_vector(
