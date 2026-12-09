@@ -37,13 +37,17 @@ print(entity_impacts.head())
 Useful methods:
 
 - `prepare_loo_analyzer(...)`
-- `analyze_match_impact(match_id, entity_id, include_teleport=True)`
+- `analyze_match_impact(match_id, entity_id, include_teleport=True, *, event_id=None)`
 - `analyze_entity_matches(entity_id, limit=None, include_teleport=True, parallel=True, max_workers=4)`
 - `get_loo_analyzer()`
 
 Behavior notes:
 
 - `analyze_match_impact(...)` is an exact single-match leave-one-out update.
+- When multiple events reuse the same match ID, select the event explicitly,
+  for example `engine.analyze_match_impact(match_id=7, entity_id=1, event_id=20)`.
+  Leave-one-out analysis requires each match ID to identify one match within its event.
+  Globally unique match IDs can be used on their own.
 - `analyze_entity_matches(..., limit=None)` exact-evaluates every match involving
   that entity.
 - `analyze_entity_matches(..., limit=K)` can use a fast flux-based pre-ranking
@@ -53,7 +57,7 @@ Behavior notes:
 `analyze_entity_matches(...)` returns a `DataFrame` sorted by absolute impact
 with columns such as:
 
-- `match_id`
+- `event_id` and `match_id`
 - `is_win`
 - `old_score`
 - `new_score`
