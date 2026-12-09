@@ -32,6 +32,8 @@ patterns, engine behavior, and analysis features.
 - [validation-harness.md](validation-harness.md)
   - reusable contract for future evaluation runs, variants, and report outputs
   - domain-agnostic workflow with Sendou Plus as the first reference example
+- [lineup-ranking.md](lineup-ranking.md)
+  - whole-lineup scoring, individual skill recovery and held-out BT forecasts
 - [ablations.md](ablations.md)
   - how to compare modeling ingredients cleanly
   - suggested ablation families, metrics, table shapes, and a default grid

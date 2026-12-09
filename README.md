@@ -133,6 +133,21 @@ score and the average score of that player's lineups, weighted by the fitted
 match weights. Players with identical histories remain tied. The
 `player_rank` column and match-impact diagnostics use the original `score`.
 
+## Ranking from whole lineups
+
+Use `rank_entities(matches, participants, appearances=appearances, method="lineup")`
+or add `--method lineup` to the `loopr rank` command. Each match contributes one
+weighted comparison between the actual lineups. Recurring squads get a separate
+coefficient so their shared performance can be distinguished from individual
+strength. The output contains `player_rank`, `entity_id`, `score` and `exposure`.
+
+The default method is `pagerank`. Its match-impact diagnostics and optional
+`teammate_log_score` apply to PageRank scores. Both methods support the existing
+appearance overrides, time weighting and connected-component policies. On reserved
+simulations the lineup fit recovered individual skill more accurately, while team
+forecast accuracy varied with the schedule.
+[See the benchmark results and model specification.](docs/lineup-ranking.md)
+
 ## Recommended Defaults
 
 For most users, the right starting point is:
