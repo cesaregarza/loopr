@@ -18,96 +18,53 @@ The stable public API is:
 
 ## Installation
 
-PyPI distribution name:
+With Python 3.10 or later, install the PyPI distribution in a virtual environment:
 
 ```bash
-pip install loopr-ranking
+python -m venv .venv
+source .venv/bin/activate  # On Windows PowerShell, use .venv\Scripts\Activate.ps1
+python -m pip install loopr-ranking
+loopr --version
 ```
 
-Import path remains:
-
-```python
-import loopr
-```
-
-For local development:
-
-```bash
-pip install -e .
-pip install -e .[dev]
-```
-
-If you use `uv`:
-
-```bash
-uv sync --extra dev
-```
-
-Requires Python 3.10+.
-
-## Docker Build
-
-The wheel and sdist release path is also available through the multi-stage
-`Dockerfile`.
-
-Run tests and quickstart smoke inside Docker:
-
-```bash
-docker build --target test .
-```
-
-Build distributable artifacts into a local directory:
-
-```bash
-docker buildx build --target artifacts --output type=local,dest=dist .
-```
+The distribution is named `loopr-ranking`. Import it as `loopr` in Python.
 
 ## Quick Start
 
-Command line:
+Group 100 beats group 200 in one match. Each group has one player.
+This Python session ranks the winning player (42) ahead of the losing player (7).
+
+```pycon
+>>> import polars as pl
+>>> from loopr import rank_entities
+>>> matches = pl.DataFrame({
+...     "event_id": [1], "match_id": [10], "winner_id": [100], "loser_id": [200],
+... })
+>>> participants = pl.DataFrame({
+...     "event_id": [1, 1], "group_id": [200, 100], "entity_id": [7, 42],
+... })
+>>> rankings = rank_entities(matches, participants, now_ts=1_700_000_000)
+>>> rankings["entity_id"].to_list()
+[42, 7]
+
+```
+
+For a multi-event example with rotating lineups, run these commands in an empty
+directory with the environment still active. The installed package generates the
+input CSVs. The timestamp fixes the ranking at the end of the example season.
 
 ```bash
+python -m loopr.example_data --output-dir example
 loopr rank \
-  --matches examples/quickstart/matches.csv \
-  --participants examples/quickstart/participants.csv \
-  --appearances examples/quickstart/appearances.csv \
+  --matches example/matches.csv \
+  --participants example/participants.csv \
+  --appearances example/appearances.csv \
+  --now-ts 1703520800 \
   --output rankings.csv
 ```
 
-If the package is installed and you prefer the module entrypoint:
-
-```bash
-python -m loopr rank \
-  --matches examples/quickstart/matches.csv \
-  --participants examples/quickstart/participants.csv \
-  --appearances examples/quickstart/appearances.csv \
-  --output rankings.csv
-```
-
-Python:
-
-```python
-import polars as pl
-
-from loopr import rank_entities
-
-matches = pl.read_csv("examples/quickstart/matches.csv")
-participants = pl.read_csv("examples/quickstart/participants.csv")
-appearances = pl.read_csv("examples/quickstart/appearances.csv")
-entities = pl.read_csv("examples/quickstart/entities.csv")
-
-rankings = rank_entities(
-    matches,
-    participants,
-    appearances=appearances,
-)
-
-print(
-    rankings.join(entities, on="entity_id")
-    .select(["entity_id", "entity_name", "score", "exposure"])
-    .head(10)
-)
-```
+Open `rankings.csv` to see all 20 players in rank order. You can also invoke
+the command as `python -m loopr rank` with the same arguments.
 
 If your spreadsheets look like this, you are on the happy path.
 
@@ -142,13 +99,8 @@ If your spreadsheets look like this, you are on the happy path.
 If you omit `appearances`, `loopr` assumes the full event-level group roster
 participated in each result.
 
-The example files shown above live in the repository under
-`examples/quickstart/`. They are not installed with the wheel. After
-installing the package, you can regenerate them with:
-
-```bash
-python -m loopr.example_data --output-dir examples/quickstart
-```
+The repository also includes the generated league CSVs in
+[`examples/quickstart/`](examples/quickstart/).
 
 ## Recommended Defaults
 
@@ -275,13 +227,35 @@ under `docs/`, including:
 
 ## Development
 
-Run the test suite with:
+To test a source checkout, activate a virtual environment and run:
 
 ```bash
-pytest -q
+git clone https://github.com/cesaregarza/loopr.git
+cd loopr
+python -m pip install -e '.[dev]'
+python -m pytest -q
 ```
 
+With `uv`, run `uv sync --extra dev` and `uv run pytest -q`.
+
 The codebase uses Polars, NumPy, and SciPy for the main compute path.
+
+### Docker build
+
+The wheel and sdist release path is also available through the multi-stage
+`Dockerfile`.
+
+Run tests and quickstart smoke inside Docker:
+
+```bash
+docker build --target test .
+```
+
+Build distributable artifacts into a local directory:
+
+```bash
+docker buildx build --target artifacts --output type=local,dest=dist .
+```
 
 ## License
 
