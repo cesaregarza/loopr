@@ -5,12 +5,14 @@ from loopr.api import rank_entities
 from loopr.algorithms import LOOPREngine
 from loopr.core import ExposureLogOddsConfig
 from loopr.fit import assess_dataset_fit
+from loopr.prediction import bt_matchup_margin
 from loopr.schema import prepare_rank_inputs
 
 __all__ = [
     "ExposureLogOddsConfig",
     "LOOPREngine",
     "assess_dataset_fit",
+    "bt_matchup_margin",
     "prepare_rank_inputs",
     "rank_entities",
 ]
