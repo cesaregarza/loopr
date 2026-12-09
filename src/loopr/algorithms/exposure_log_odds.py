@@ -13,6 +13,7 @@ from loopr.algorithms._log_odds_common import (
     resolve_lambda,
     teleport_from_share,
 )
+from loopr.algorithms._teammates import teammate_log_scores
 from loopr.core import (
     Clock,
     ExposureLogOddsConfig,
@@ -136,6 +137,7 @@ class ExposureLogOddsEngine:
         *,
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
+        include_teammate_score: bool = False,
     ) -> pl.DataFrame:
         """Rank prepared internal inputs using the Exposure Log-Odds algorithm.
 
@@ -360,10 +362,13 @@ class ExposureLogOddsEngine:
         # 8) Log-odds scores
         win_smooth = win_pagerank + lambda_smooth * rho
         loss_smooth = loss_pagerank + lambda_smooth * rho
-        scores = (
-            np.log(win_smooth / loss_smooth)
-            if self.config.apply_log_transform
-            else (win_smooth / loss_smooth)
+        odds = win_smooth / loss_smooth
+        scores = np.log(odds) if self.config.apply_log_transform else odds
+        # The optional output is in log units even if the caller requests ratios.
+        extra_log_scores = (
+            np.log(odds)
+            if include_teammate_score and not self.config.apply_log_transform
+            else None
         )
 
         # 9) Inactivity decay
@@ -373,13 +378,15 @@ class ExposureLogOddsEngine:
                 index_mapping,
                 num_nodes,
             )
-            scores = apply_inactivity_decay(
-                scores,
+            decay_args = (
                 last_ts,
                 self.clock.now,
-                delay_days=self.config.engine.score_decay_delay_days,
-                decay_rate=self.config.engine.score_decay_rate,
+                self.config.engine.score_decay_delay_days,
+                self.config.engine.score_decay_rate,
             )
+            scores = apply_inactivity_decay(scores, *decay_args)
+            if extra_log_scores is not None:
+                extra_log_scores = apply_inactivity_decay(extra_log_scores, *decay_args)
 
         # 10) Calculate reporting exposure
         exposure = reporting_exposure(
@@ -395,6 +402,14 @@ class ExposureLogOddsEngine:
         if self.config.engine.min_exposure is not None:
             mask = exposure >= float(self.config.engine.min_exposure)
 
+        extra_columns = {}
+        if include_teammate_score:
+            adjustment_start = time.perf_counter()
+            extra_columns["teammate_log_score"] = teammate_log_scores(
+                mdf, node_ids, scores if extra_log_scores is None else extra_log_scores
+            )
+            stage_timings["teammate_adjustment"] = time.perf_counter() - adjustment_start
+
         # 12) Build result dataframe
         stage_start = time.perf_counter()
         result = (
@@ -405,6 +420,7 @@ class ExposureLogOddsEngine:
                     "win_pr": win_pagerank,
                     "loss_pr": loss_pagerank,
                     "exposure": exposure,
+                    **extra_columns,
                 }
             )
             .filter(pl.Series("active", mask))
@@ -450,8 +466,9 @@ class ExposureLogOddsEngine:
         *,
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
+        include_teammate_score: bool = False,
     ) -> pl.DataFrame:
-        """Validate neutral inputs and return `entity_id` rankings."""
+        """Rank entities and optionally add a teammate-adjusted log score."""
         inputs = prepare_rank_inputs(matches, participants, appearances)
         result = self._rank_internal(
             inputs.matches,
@@ -459,8 +476,13 @@ class ExposureLogOddsEngine:
             tournament_influence,
             appearances=inputs.appearances,
             component_policy=component_policy,
+            include_teammate_score=include_teammate_score,
         )
         if result.is_empty():
+            if include_teammate_score:
+                return result.with_columns(
+                    pl.Series("teammate_log_score", [], dtype=pl.Float64)
+                )
             return result
         return result.rename({"id": "entity_id"})
 

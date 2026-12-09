@@ -116,6 +116,23 @@ participated in each result.
 The repository also includes the generated league CSVs in
 [`examples/quickstart/`](examples/quickstart/).
 
+## Individual scores for recurring lineups
+
+When players often compete with the same teammates, request a second score
+that uses their appearances in other lineups to help attribute team results.
+
+```python
+rankings = rank_entities(
+    matches, participants, appearances=appearances, include_teammate_score=True
+)
+individual_order = rankings.sort("teammate_log_score", descending=True)
+```
+
+The adjustment treats each base log score as an equal mix of the individual
+score and the average score of that player's lineups, weighted by the fitted
+match weights. Players with identical histories remain tied. The
+`player_rank` column and match-impact diagnostics use the original `score`.
+
 ## Recommended Defaults
 
 For most users, the right starting point is:
