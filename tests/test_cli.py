@@ -160,6 +160,22 @@ def test_cli_rank_reports_missing_input_file(tmp_path: Path, capsys):
     assert "No such file or directory" in capsys.readouterr().err
 
 
+def test_cli_rank_reports_missing_match_column(tmp_path: Path, capsys):
+    matches = tmp_path / "matches.csv"
+    participants = tmp_path / "participants.csv"
+    matches.write_text("event_id,match_id,winner_id\n1,10,100\n")
+    participants.write_text("event_id,group_id,entity_id\n1,100,42\n1,200,7\n")
+
+    exit_code = main(
+        ["rank", "--matches", str(matches), "--participants", str(participants)]
+    )
+
+    captured = capsys.readouterr()
+    assert exit_code == 2
+    assert "matches is missing required columns: loser_id" in captured.err
+    assert captured.out == ""
+
+
 def test_cli_version_reports_package_version(capsys):
     with pytest.raises(SystemExit) as excinfo:
         main(["--version"])
