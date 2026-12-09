@@ -6,7 +6,7 @@ from dataclasses import dataclass
 
 import numpy as np
 import polars as pl
-from scipy.sparse import coo_matrix, csr_matrix
+from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
 from loopr.core.preparation import PreparedGraphInputs
@@ -31,35 +31,29 @@ class ConnectivityReport:
         return self.component_count > 1
 
 
-def _undirected_adjacency(graph_inputs: PreparedGraphInputs) -> csr_matrix:
-    entity_metrics = graph_inputs.entity_metrics
-    if entity_metrics.is_empty():
-        return csr_matrix((0, 0), dtype=float)
-
-    node_ids = entity_metrics["id"].to_list()
-    node_to_idx = {int(node_id): idx for idx, node_id in enumerate(node_ids)}
-    pair_edges = graph_inputs.pair_edges
+def _component_adjacency(
+    sorted_ids: np.ndarray, pair_edges: pl.DataFrame
+) -> csr_matrix:
+    # connected_components(directed=False) traverses each stored edge both ways.
+    # A stored comparison connects its endpoints even when its share is zero.
+    n = len(sorted_ids)
     if pair_edges.is_empty():
-        return csr_matrix((len(node_ids), len(node_ids)), dtype=float)
+        return csr_matrix((n, n), dtype=bool)
 
-    rows: list[int] = []
-    cols: list[int] = []
-    data: list[float] = []
-    for winner_id, loser_id, share in pair_edges.iter_rows():
-        winner_idx = node_to_idx[int(winner_id)]
-        loser_idx = node_to_idx[int(loser_id)]
-        share_value = float(share)
-        rows.extend([winner_idx, loser_idx])
-        cols.extend([loser_idx, winner_idx])
-        data.extend([share_value, share_value])
+    def indices(column: str) -> np.ndarray:
+        ids = pair_edges[column].to_numpy()
+        if sorted_ids.dtype.kind not in "iu" or ids.dtype != sorted_ids.dtype:
+            # Preserve the existing integer-ID coercion for other column types.
+            node_index = {int(node): index for index, node in enumerate(sorted_ids)}
+            return np.fromiter((node_index[int(node)] for node in ids), dtype=np.intp)
+        positions = np.searchsorted(sorted_ids, ids)
+        valid = sorted_ids[np.minimum(positions, n - 1)] == ids
+        if not valid.all():
+            raise KeyError(ids[~valid][0])
+        return positions
 
-    adjacency = coo_matrix(
-        (data, (rows, cols)),
-        shape=(len(node_ids), len(node_ids)),
-        dtype=float,
-    ).tocsr()
-    adjacency.sum_duplicates()
-    return adjacency
+    endpoints = (indices("winner_id"), indices("loser_id"))
+    return csr_matrix((np.ones(pair_edges.height, dtype=bool), endpoints), shape=(n, n))
 
 
 def analyze_graph_connectivity(
@@ -91,24 +85,11 @@ def analyze_graph_connectivity(
         if "weight" in entity_metrics.columns
         else np.ones(len(node_ids), dtype=float)
     )
-    adjacency = _undirected_adjacency(
-        PreparedGraphInputs(
-            matches=graph_inputs.matches,
-            entity_metrics=entity_metrics,
-            pair_edges=graph_inputs.pair_edges,
-            node_ids=graph_inputs.node_ids,
-            node_to_idx=graph_inputs.node_to_idx,
-            index_mapping=graph_inputs.index_mapping,
-        )
+    adjacency = _component_adjacency(
+        entity_metrics["id"].to_numpy(), graph_inputs.pair_edges
     )
 
-    if adjacency.shape[0] == 0:
-        component_count = entity_metrics.height
-        largest_idx = int(np.argmax(share))
-        largest_mask = np.zeros(entity_metrics.height, dtype=bool)
-        largest_mask[largest_idx] = True
-        labels = np.arange(entity_metrics.height, dtype=int)
-    elif adjacency.nnz == 0:
+    if adjacency.nnz == 0:
         component_count = entity_metrics.height
         largest_idx = int(np.argmax(share))
         largest_mask = np.zeros(entity_metrics.height, dtype=bool)
