@@ -18,16 +18,19 @@ The stable public API is:
 
 ## Installation
 
-With Python 3.10 or later, install the PyPI distribution in a virtual environment:
+With Python 3.10 or later, install the current checkout in a virtual environment:
 
 ```bash
+git clone https://github.com/cesaregarza/loopr.git
+cd loopr
 python -m venv .venv
 source .venv/bin/activate  # On Windows PowerShell, use .venv\Scripts\Activate.ps1
-python -m pip install loopr-ranking
+python -m pip install .
 loopr --version
 ```
 
-The distribution is named `loopr-ranking`. Import it as `loopr` in Python.
+For the published release, use `python -m pip install loopr-ranking` in a fresh
+environment. Both installations use the Python import name `loopr`.
 
 ## Quick Start
 
@@ -61,6 +64,15 @@ loopr rank \
   --appearances example/appearances.csv \
   --now-ts 1703520800 \
   --output rankings.csv
+```
+
+If you installed release 0.0.1 from PyPI, generate the CSVs from Python before
+running the same `loopr rank` command:
+
+```python
+from loopr.example_data import write_quickstart_dataset
+
+write_quickstart_dataset("example")
 ```
 
 Open `rankings.csv` to see all 20 players in rank order. You can also invoke
@@ -230,8 +242,6 @@ under `docs/`, including:
 To test a source checkout, activate a virtual environment and run:
 
 ```bash
-git clone https://github.com/cesaregarza/loopr.git
-cd loopr
 python -m pip install -e '.[dev]'
 python -m pytest -q
 ```
