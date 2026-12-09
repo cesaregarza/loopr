@@ -8,6 +8,7 @@ import time
 import numpy as np
 import polars as pl
 
+from loopr.algorithms._tick_matchups import TournamentMatchups
 from loopr.core import (
     Clock,
     PageRankConfig,
@@ -22,11 +23,7 @@ from loopr.core import (
     pagerank_sparse,
 )
 from loopr.core.logging import get_logger
-from loopr.core.preparation import (
-    group_team_members,
-    participants_by_tournament,
-    prepare_row_edge_inputs,
-)
+from loopr.core.preparation import prepare_weighted_matches
 from loopr.schema import prepare_rank_inputs
 
 
@@ -86,8 +83,7 @@ class TickTockEngine:
         initial_influence: dict[int, float] | None = None,
     ) -> pl.DataFrame:
         start_time = time.time()
-        players = participants
-        roster_source = group_team_members(players)
+        matchups = None
 
         # Initial S
         if initial_influence:
@@ -105,22 +101,22 @@ class TickTockEngine:
                 f"Tick-tock iteration {it + 1}/{self.config.max_ticks}"
             )
 
-            tick_result = self._tick(
+            weighted = prepare_weighted_matches(
                 matches,
-                players,
                 self.tournament_influence,
-                rosters=roster_source,
+                self.clock.now,
+                self.config.decay.decay_rate,
+                self.config.engine.beta,
+                legacy_timestamp_fill_after_influence=True,
             )
+            if matchups is None:
+                matchups = TournamentMatchups(weighted.matches, participants)
+            tick_result = self._tick(matchups, weighted.matches)
             if tick_result["pagerank"].size == 0:
                 self.logger.warning("No PageRank computed; breaking.")
                 break
 
             tick_history.append(tick_result["pagerank"])
-
-            # Build participants *who actually played* (legacy parity)
-            participants = participants_by_tournament(
-                tick_result["resolved_matches"]
-            )
 
             # Legacy-compatible influence computation (id-keyed with prior)
             scores_by_id = dict(
@@ -129,7 +125,7 @@ class TickTockEngine:
             global_prior = float(np.quantile(tick_result["pagerank"], 0.05))
             new_infl = self._compute_tournament_influence_compat(
                 scores_by_id,
-                participants,
+                matchups.participants,
                 method=self.config.influence_method,
                 global_prior=global_prior,
             )
@@ -208,22 +204,10 @@ class TickTockEngine:
     # ------------------------------------------------------------------ tick
     def _tick(
         self,
-        matches: pl.DataFrame,
-        players: pl.DataFrame,
-        tournament_influence: dict[int, float],
-        *,
-        rosters: pl.DataFrame | None = None,
+        matchups: TournamentMatchups,
+        weighted_games: pl.DataFrame,
     ) -> dict:
-        prepared = prepare_row_edge_inputs(
-            matches,
-            players,
-            tournament_influence,
-            self.clock.now,
-            self.config.decay.decay_rate,
-            self.config.engine.beta,
-            rosters=rosters,
-        )
-        edges = prepared.edges
+        edges = matchups.weighted_edges(weighted_games)
         if edges.is_empty():
             return {
                 "pagerank": np.array([]),
@@ -231,11 +215,10 @@ class TickTockEngine:
                 "node_to_idx": {},
                 "edges": edges,
                 "denominators": None,
-                "resolved_matches": prepared.matches,
             }
 
-        node_ids = prepared.node_ids
-        node_to_idx = prepared.node_to_idx
+        node_ids = matchups.node_ids
+        node_to_idx = matchups.node_to_idx
         n = len(node_ids)
 
         # Denominators + normalization (legacy smoothing semantics)
@@ -275,7 +258,6 @@ class TickTockEngine:
             "node_to_idx": node_to_idx,
             "edges": edges,
             "denominators": denoms,
-            "resolved_matches": prepared.matches,
         }
 
     # ------------------------------------------------------ legacy-compatible tock

@@ -61,7 +61,7 @@ A subsequent independent experiment tests neutral inputs for unrated players and
 
 ## End-to-end time
 
-The table gives median milliseconds for the public one-shot API using the default event-strength calculation and actual appearances. Each method had one warm-up and eight timed calls. The order alternated within the PR. The exact main revision ran separately in the same environment. Wall time includes input validation, event weighting, connectivity, player scoring and output construction.
+This first measurement predates the tournament graph optimization below. The table gives median milliseconds for the public one-shot API using the default event-strength calculation and actual appearances. Each method had one warm-up and eight timed calls. The order alternated within the PR. The exact main revision ran separately in the same environment. Wall time includes input validation, event weighting, connectivity, player scoring and output construction.
 
 | Frozen history | Games | Players | Main PageRank | PR PageRank | PR lineup |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -70,6 +70,27 @@ The table gives median milliseconds for the public one-shot API using the defaul
 | Final IPL cutoff | 345 | 370 | 116 | 74 | 77 |
 
 The timing runs are local to an AMD EPYC 9V74 Linux environment, with one Polars and one OpenBLAS thread. PageRank scores on the three histories agreed with main (`ef52713`) within $9\times10^{-16}$. The two PR methods were close on the IPL fixture, where the lineup fit was slightly slower. The evidence for the optional method is strongest for simulated individual ordering.
+
+### Reusing registered matchups during tournament weighting
+
+Tick-Tock expands each distinct event, winning team and losing team into directed player pairs once per fit. Each iteration still calculates each game's own recency and tournament weight, sums those weights for the same registered matchup, and updates the player edges. The final player fit still receives every individual match and its resolved appearances.
+
+The table compares the public `rank_entities` call to the preceding PR revision (`2206bf9`). Times are median milliseconds across ten alternating measurements per revision after one warm-up, on a single CPU core with one Polars and one OpenBLAS thread.
+
+| History | Games | Players | Lineup before → after (ms) | PageRank before → after (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| IPL, final cutoff | 345 | 370 | 69.0 → 53.5 | 66.2 → 53.7 |
+| Synthetic, 40 tournaments with 32 registered squads each | 6,400 | 512 | 133.3 → 109.4 | 111.0 → 90.7 |
+| Recurring squads, distinct team ID for each four | 880 | 64 | 28.1 → 23.6 | 24.5 → 19.7 |
+| Shuffled squads, distinct team ID for each four | 880 | 64 | 25.0 → 21.1 | 22.5 → 18.5 |
+| Recurring squads, two team IDs per event | 880 | 64 | 263.5 → 22.4 | 291.6 → 22.7 |
+| Shuffled squads, two team IDs per event | 880 | 64 | 257.8 → 22.7 | 245.6 → 20.7 |
+
+Both team-ID encodings use the same seed, outcomes and per-game appearances. With only two team IDs, each registered roster pools many players across the event. Those fixtures save the most repeated pair expansions. On the 6,400-game schedule, each tournament samples 128 of 512 players into squads of four using seed 7409.
+
+Peak process memory was measured separately as the median of three fresh Linux processes per revision. It fell from 143 to 135 MiB on the 6,400-game schedule, from 137 to 134 MiB on IPL, and from 257 to 117 MiB on the recurring two-ID fixture. The two distinct-team-ID fixtures stayed within 1 MiB of their baselines.
+
+Across 57 histories, both methods kept the same player order in all 114 fits (14,442 individual scores). The maximum absolute score difference was below 4.6e-11. The maximum tournament-weight difference was below 4.5e-16. A further 33 Tick-Tock runs with partial initial weights and a non-default influence exponent matched iteration counts and convergence flags across 86 iterations.
 
 ## Reproduce
 
@@ -80,7 +101,7 @@ export POLARS_MAX_THREADS=1 OPENBLAS_NUM_THREADS=1
 python benchmarks/benchmark_lineup_rankings.py --phase dev --out results/dev
 python benchmarks/benchmark_lineup_rankings.py --phase reserved --verify-api lineup_effects \
   --ipl-zip ipl_json.zip --out results/reserved
-python benchmarks/benchmark_lineup_timing.py --ipl-zip ipl_json.zip --out results/timing.json
+python benchmarks/benchmark_lineup_timing.py --registered-rosters --ipl-zip ipl_json.zip --out results/timing.json
 ```
 
 The reserved run writes fitted summaries, paired intervals and match-level forecast inputs and probabilities. The `lineup_effects` benchmark column corresponds to the public `method="lineup"`. The benchmark's `lineup` column is the player-only comparison. With verification enabled, every public lineup fit is also checked against independently built dense normal equations. On all 556 fits, the largest absolute score difference was $7.2\times10^{-10}$. The upstream replay checked 30 fitted temperatures and 144,705 held-out probabilities. The largest probability difference was below $9\times10^{-11}$. To repeat it, use a checkout of SendouQ at the revision linked above.

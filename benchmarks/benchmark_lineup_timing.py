@@ -3,6 +3,7 @@
 import argparse
 import json
 import logging
+from dataclasses import replace
 from pathlib import Path
 from statistics import median
 from time import perf_counter
@@ -18,11 +19,25 @@ from lineup_fixtures import (
 from loopr import rank_entities
 
 
-def workloads(archive):
+def with_registered_rosters(games):
+    """Give each distinct four its own team ID while preserving every appearance."""
+    rosters = {tuple(sorted(side)) for game in games for side in (game.a, game.b)}
+    ids = {roster: i for i, roster in enumerate(sorted(rosters))}
+    return [
+        replace(
+            game, left=ids[tuple(sorted(game.a))], right=ids[tuple(sorted(game.b))]
+        )
+        for game in games
+    ]
+
+
+def workloads(archive, *, registered_rosters=False):
     regimes, _ = simulate_squads(2901)
     for name in ("mixed", "random"):
         cutoff, _, _, history, _ = list(synthetic_windows(regimes[name]))[-1]
         yield name, cutoff, history
+        if registered_rosters:
+            yield name + "-registered", cutoff, with_registered_rosters(history)
     if archive:
         games, _ = read_ipl(archive)
         cutoff, _, _, history, _ = list(ipl_windows(games))[-1]
@@ -38,10 +53,17 @@ def main():
         action="store_true",
         help="Run on the base revision to check default scores and timings.",
     )
+    parser.add_argument(
+        "--registered-rosters",
+        action="store_true",
+        help="Also time synthetic schedules with a distinct team ID for each roster.",
+    )
     args = parser.parse_args()
     logging.disable(logging.WARNING)
     results = {}
-    for name, cutoff, history in workloads(args.ipl_zip):
+    for name, cutoff, history in workloads(
+        args.ipl_zip, registered_rosters=args.registered_rosters
+    ):
         matches, participants, appearances = fit_frames(history)
         methods = ["pagerank"] if args.pagerank_only else ["pagerank", "lineup"]
         elapsed = {method: [] for method in methods}
