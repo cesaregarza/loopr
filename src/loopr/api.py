@@ -21,6 +21,7 @@ def rank_entities(
     tournament_influence: dict[int, float] | None = None,
     component_policy: str = "keep_largest",
     include_teammate_score: bool = False,
+    method: str = "pagerank",
 ) -> pl.DataFrame:
     """Rank entities from neutral-schema input tables.
 
@@ -29,6 +30,8 @@ def rank_entities(
     a default `LOOPREngine`, runs the ranking workflow, and returns a rankings
     dataframe keyed by `entity_id`. Set `include_teammate_score=True` for an
     additional `teammate_log_score` based on repeated lineup appearances.
+    With `method="lineup"`, fit whole-lineup contrasts and return
+    `player_rank`, `entity_id`, `score` and `exposure`.
 
     Use `LOOPREngine` directly when you need engine state, diagnostics, or
     leave-one-match-out analysis after ranking.
@@ -42,6 +45,7 @@ def rank_entities(
         appearances=appearances,
         component_policy=component_policy,
         include_teammate_score=include_teammate_score,
+        method=method,
     )
     report = engine.last_connectivity_report or {}
     warning_message = report.get("warning_message")

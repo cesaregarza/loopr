@@ -9,7 +9,7 @@ import polars as pl
 from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import connected_components
 
-from loopr.core.preparation import PreparedGraphInputs
+from loopr.core.preparation import PreparedGraphInputs, aggregate_entity_metrics
 
 
 @dataclass(frozen=True)
@@ -62,6 +62,30 @@ def analyze_graph_connectivity(
     """Analyze component structure on the undirected pair-share graph."""
     entity_metrics = graph_inputs.entity_metrics.sort("id")
     if entity_metrics.is_empty():
+        return _component_report(entity_metrics, csr_matrix((0, 0), dtype=bool))
+    adjacency = _component_adjacency(entity_metrics["id"].to_numpy(), graph_inputs.pair_edges)
+    return _component_report(entity_metrics, adjacency)
+
+
+def analyze_match_connectivity(matches: pl.DataFrame) -> ConnectivityReport:
+    """Connect the participants of each resolved game without expanding opponent pairs."""
+    metrics = aggregate_entity_metrics(matches).sort("id")
+    if metrics.is_empty():
+        return _component_report(metrics, csr_matrix((0, 0), dtype=bool))
+    ids = metrics["id"].to_numpy()
+    # Both nonempty sides belong to one component. A star on those players
+    # has exactly the same connected components as the original bipartite game.
+    anchors = np.searchsorted(ids, matches["winners"].list.first().to_numpy())
+    players = matches.select(pl.concat_list("winners", "losers").alias("players"))["players"]
+    members = np.searchsorted(ids, players.explode().to_numpy())
+    endpoints = np.repeat(anchors, players.list.len().to_numpy())
+    graph = csr_matrix((np.ones(members.size, dtype=bool), (endpoints, members)),
+                       shape=(len(ids), len(ids)))
+    return _component_report(metrics, graph)
+
+
+def _component_report(entity_metrics: pl.DataFrame, adjacency: csr_matrix) -> ConnectivityReport:
+    if entity_metrics.is_empty():
         return ConnectivityReport(
             component_count=0,
             total_entity_count=0,
@@ -84,9 +108,6 @@ def analyze_graph_connectivity(
         np.array(entity_metrics["weight"].to_list(), dtype=float)
         if "weight" in entity_metrics.columns
         else np.ones(len(node_ids), dtype=float)
-    )
-    adjacency = _component_adjacency(
-        entity_metrics["id"].to_numpy(), graph_inputs.pair_edges
     )
 
     if adjacency.nnz == 0:

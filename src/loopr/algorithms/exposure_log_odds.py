@@ -13,6 +13,7 @@ from loopr.algorithms._log_odds_common import (
     resolve_lambda,
     teleport_from_share,
 )
+from loopr.algorithms._lineup import rank_resolved_lineups
 from loopr.algorithms._teammates import teammate_log_scores
 from loopr.core import (
     Clock,
@@ -24,7 +25,7 @@ from loopr.core import (
     pagerank_from_adjacency,
 )
 from loopr.core.connectivity import (
-    analyze_graph_connectivity,
+    analyze_match_connectivity,
     filter_resolved_matches_to_entities,
 )
 from loopr.core.logging import get_logger
@@ -34,6 +35,7 @@ from loopr.core.preparation import (
     prepare_weighted_matches,
     resolve_match_participants,
 )
+from loopr.core.results import RankResult
 from loopr.schema import prepare_rank_inputs
 
 if TYPE_CHECKING:
@@ -79,7 +81,7 @@ class ExposureLogOddsEngine:
                 now_timestamp=(now_ts if now_ts is not None else time.time())
             )
 
-        self.last_result: ExposureLogOddsResult | None = None
+        self.last_result: RankResult | None = None
         self._last_rho: np.ndarray | None = None
         self._loo_analyzer: LOOAnalyzer | None = None
         self._loo_matches_df: pl.DataFrame | None = None
@@ -138,8 +140,9 @@ class ExposureLogOddsEngine:
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
         include_teammate_score: bool = False,
+        method: str = "pagerank",
     ) -> pl.DataFrame:
-        """Rank prepared internal inputs using the Exposure Log-Odds algorithm.
+        """Rank prepared inputs using the requested player scoring method.
 
         Args:
             matches: DataFrame containing match data.
@@ -149,6 +152,10 @@ class ExposureLogOddsEngine:
         Returns:
             DataFrame containing entity rankings.
         """
+        if method not in ("pagerank", "lineup"):
+            raise ValueError("method must be 'pagerank' or 'lineup'")
+        if method == "lineup" and include_teammate_score:
+            raise ValueError("include_teammate_score is defined for method='pagerank'.")
         if component_policy not in VALID_COMPONENT_POLICIES:
             raise ValueError(
                 "component_policy must be one of: "
@@ -221,8 +228,7 @@ class ExposureLogOddsEngine:
             self._replace_loo_inputs()
             return pl.DataFrame()
 
-        connectivity_graph = prepare_graph_inputs(resolved)
-        connectivity_report = analyze_graph_connectivity(connectivity_graph)
+        connectivity_report = analyze_match_connectivity(resolved.matches)
         resolved_matches = resolved.matches
         filtered_active_entities = active_entities
         warning_message: str | None = None
@@ -256,12 +262,7 @@ class ExposureLogOddsEngine:
             )
             self.logger.warning(warning_message)
 
-        graph_inputs = prepare_graph_inputs(
-            resolved_matches,
-            active_entities=filtered_active_entities,
-        )
-        mdf = graph_inputs.matches
-        stage_timings["match_preparation"] = time.perf_counter() - stage_start
+        mdf = resolved_matches
         kept_entity_count = (
             connectivity_report.largest_component_entity_count
             if connectivity_report.is_disconnected
@@ -292,6 +293,24 @@ class ExposureLogOddsEngine:
             "kept_entity_count": kept_entity_count,
             "dropped_entity_count": dropped_entity_count,
         }
+        if method == "lineup":
+            stage_timings["match_preparation"] = time.perf_counter() - stage_start
+            lineup_start = time.perf_counter()
+            result, state = rank_resolved_lineups(
+                mdf, filtered_active_entities, self.config, self.clock.now
+            )
+            stage_timings["lineup_fit"] = time.perf_counter() - lineup_start
+            stage_timings["total"] = time.perf_counter() - start_time
+            state.stage_timings = stage_timings.copy()
+            state.computation_time = stage_timings["total"]
+            self.last_result = state
+            self.last_stage_timings = stage_timings
+            self.tournament_influence = tournament_influence
+            self._replace_loo_inputs()
+            return result
+
+        graph_inputs = prepare_graph_inputs(mdf, active_entities=filtered_active_entities)
+        stage_timings["match_preparation"] = time.perf_counter() - stage_start
         entity_metrics = graph_inputs.entity_metrics
 
         # 3) Use the shared graph-prep artifacts for node setup.
@@ -467,8 +486,9 @@ class ExposureLogOddsEngine:
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
         include_teammate_score: bool = False,
+        method: str = "pagerank",
     ) -> pl.DataFrame:
-        """Rank entities and optionally add a teammate-adjusted log score."""
+        """Rank entities using PageRank or a regularized fit of whole lineups."""
         inputs = prepare_rank_inputs(matches, participants, appearances)
         result = self._rank_internal(
             inputs.matches,
@@ -477,8 +497,18 @@ class ExposureLogOddsEngine:
             appearances=inputs.appearances,
             component_policy=component_policy,
             include_teammate_score=include_teammate_score,
+            method=method,
         )
         if result.is_empty():
+            if method == "lineup":
+                return pl.DataFrame(
+                    schema={
+                        "player_rank": pl.Int64,
+                        "entity_id": pl.Int64,
+                        "score": pl.Float64,
+                        "exposure": pl.Float64,
+                    }
+                )
             if include_teammate_score:
                 return result.with_columns(
                     pl.Series("teammate_log_score", [], dtype=pl.Float64)
@@ -509,6 +539,9 @@ class ExposureLogOddsEngine:
             raise ValueError(
                 "Must call rank_entities() before preparing LOO analyzer"
             )
+
+        if not isinstance(self.last_result, ExposureLogOddsResult):
+            raise ValueError("Match-impact diagnostics require a PageRank fit.")
 
         # Use internal converted matches if not provided
         if matches_df is None:
