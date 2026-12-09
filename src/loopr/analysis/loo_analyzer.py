@@ -39,6 +39,7 @@ class EntityMatchRef:
 
     match_id: int
     is_win: bool
+    event_id: int | None = None
 
 
 @dataclass(slots=True)
@@ -242,12 +243,29 @@ def get_sparse_matrices(
     return adjacency_win, adjacency_loss, col_sums_win, col_sums_loss
 
 
+def _select_match(
+    matches_df: pl.DataFrame, match_id: int, event_id: int | None
+) -> pl.DataFrame:
+    matches = matches_df.filter(pl.col("match_id") == match_id)
+    if event_id is not None:
+        if "tournament_id" not in matches.columns:
+            return matches.clear()
+        matches = matches.filter(pl.col("tournament_id") == event_id)
+    if matches.height > 1:
+        raise ValueError(
+            f"Ambiguous match_id {match_id}. Use a unique event_id/match_id pair."
+        )
+    return matches
+
+
 def exposures_for_match(
     match_id: int,
     matches_df: pl.DataFrame,
     players_df: pl.DataFrame,
     node_to_idx: dict[int, int],
     graph: str = "win",
+    *,
+    event_id: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     Returns triplets (rows_i, cols_j, raw_weights) for a specific match.
@@ -265,7 +283,7 @@ def exposures_for_match(
         raw_weights: Raw edge weights for this match
     """
     # Get match data
-    match = matches_df.filter(pl.col("match_id") == match_id)
+    match = _select_match(matches_df, match_id, event_id)
     if match.is_empty():
         return np.array([]), np.array([]), np.array([])
 
@@ -357,6 +375,8 @@ def delta_rho_for_match(
     players_df: pl.DataFrame,
     node_to_idx: dict[int, int],
     total_exposure: float,
+    *,
+    event_id: int | None = None,
 ) -> np.ndarray | None:
     """
     Returns the change in teleport vector if this match is removed.
@@ -374,7 +394,7 @@ def delta_rho_for_match(
     Returns:
         Delta rho vector (negative values since we're removing)
     """
-    match = matches_df.filter(pl.col("match_id") == match_id)
+    match = _select_match(matches_df, match_id, event_id)
     if match.is_empty():
         return np.zeros(len(node_to_idx))
 
@@ -854,14 +874,22 @@ class LOOAnalyzer:
     def _build_match_cache(
         self,
     ) -> tuple[
-        dict[int, CachedMatch | None], dict[int, tuple[EntityMatchRef, ...]]
+        dict[int, dict[int | None, CachedMatch | None]],
+        dict[int, tuple[EntityMatchRef, ...]],
     ]:
         """Pre-compute compact per-match records and entity-to-match lookup."""
-        cache: dict[int, CachedMatch | None] = {}
+        cache: dict[int, dict[int | None, CachedMatch | None]] = {}
         entity_match_index: dict[int, list[EntityMatchRef]] = defaultdict(list)
 
         for row in self.matches_df.iter_rows(named=True):
             mid = row["match_id"]
+            event_id = row.get("tournament_id")
+            by_event = cache.setdefault(mid, {})
+            if event_id in by_event:
+                raise ValueError(
+                    f"Duplicate match_id {mid} in event_id {event_id}; "
+                    "leave-one-out analysis requires a unique match within each event"
+                )
             winners = row.get("winners", []) or []
             losers = row.get("losers", []) or []
             if not isinstance(winners, list):
@@ -878,14 +906,14 @@ class LOOAnalyzer:
                 self.node_to_idx[p] for p in losers if p in self.node_to_idx
             ]
             if not w_idx or not l_idx:
-                cache[mid] = None
+                by_event[event_id] = None
                 continue
 
             participant_indices = np.array(w_idx + l_idx, dtype=np.int32)
             pair_weight = weight / (len(w_idx) * len(l_idx))
             sigma = share / self._total_exposure if self._total_exposure > 0 else 0.0
 
-            cache[mid] = CachedMatch(
+            by_event[event_id] = CachedMatch(
                 winner_indices=np.array(w_idx, dtype=np.int32),
                 loser_indices=np.array(l_idx, dtype=np.int32),
                 participant_indices=participant_indices,
@@ -896,12 +924,12 @@ class LOOAnalyzer:
             for player_id in winners:
                 if player_id in self.node_to_idx:
                     entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, is_win=True)
+                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=True)
                     )
             for player_id in losers:
                 if player_id in self.node_to_idx:
                     entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, is_win=False)
+                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=False)
                     )
 
         frozen_index = {
@@ -952,27 +980,44 @@ class LOOAnalyzer:
     def estimate_cache_bytes(self) -> int:
         """Approximate the in-memory footprint of LOO cache structures."""
         total = 0
-        for match_data in self._match_cache.values():
-            if match_data is not None:
-                total += match_data.estimated_bytes()
+        for by_event in self._match_cache.values():
+            for match_data in by_event.values():
+                if match_data is not None:
+                    total += match_data.estimated_bytes()
         for refs in self._entity_match_index.values():
-            total += len(refs) * 16
+            total += len(refs) * 24
         return total
 
+    def _cached_match(
+        self, match_id: int, event_id: int | None
+    ) -> CachedMatch | None:
+        by_event = self._match_cache.get(match_id)
+        if not by_event:
+            return None
+        if event_id is not None:
+            return by_event.get(event_id)
+        if len(by_event) > 1:
+            raise ValueError(
+                f"match_id {match_id} occurs in multiple events. Please specify event_id."
+            )
+        return next(iter(by_event.values()))
+
     def exposures_for_match(
-        self, match_id: int, graph: str = "win"
+        self, match_id: int, graph: str = "win", *, event_id: int | None = None
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """Get match triplets for specified graph."""
-        match_data = self._match_cache.get(match_id)
+        match_data = self._cached_match(match_id, event_id)
         if match_data is None:
             empty_i32 = np.array([], dtype=np.int32)
             empty_f64 = np.array([], dtype=np.float64)
             return empty_i32, empty_i32, empty_f64
         return match_data.triplets(graph)
 
-    def delta_rho_for_match(self, match_id: int) -> np.ndarray | None:
+    def delta_rho_for_match(
+        self, match_id: int, *, event_id: int | None = None
+    ) -> np.ndarray | None:
         """Get teleport vector change for match removal."""
-        match_data = self._match_cache.get(match_id)
+        match_data = self._cached_match(match_id, event_id)
         if match_data is None:
             return np.zeros(self.n)
         return match_data.delta_rho(self.n)
@@ -982,7 +1027,12 @@ class LOOAnalyzer:
         return self.node_to_idx.get(entity_id, None)
 
     def _estimate_match_flux(
-        self, match_id: int, entity_id: int, *, use_numba: bool = False
+        self,
+        match_id: int,
+        entity_id: int,
+        *,
+        event_id: int | None = None,
+        use_numba: bool = False,
     ) -> float:
         """
         Estimate flux for a match without full LOO computation.
@@ -998,7 +1048,7 @@ class LOOAnalyzer:
             Estimated flux magnitude
         """
         # Get cached match data
-        match_data = self._match_cache.get(match_id)
+        match_data = self._cached_match(match_id, event_id)
         if match_data is None:
             return 0.0
 
@@ -1072,6 +1122,7 @@ class LOOAnalyzer:
             "abs_delta": abs(impact["delta"]["score"]),
             "win_pr_delta": impact["delta"]["s_win"],
             "loss_pr_delta": impact["delta"]["s_loss"],
+            "event_id": match_ref.event_id,
         }
 
     def _impact_of_match_on_entity_variant(
@@ -1079,6 +1130,7 @@ class LOOAnalyzer:
         match_id: int,
         entity_id: int,
         *,
+        event_id: int | None,
         include_teleport: bool,
         solve_strategy: str,
         combine_rhs: bool,
@@ -1095,7 +1147,7 @@ class LOOAnalyzer:
                 "reason": f"entity_id {entity_id} not found in node mapping",
             }
 
-        match_data = self._match_cache.get(match_id)
+        match_data = self._cached_match(match_id, event_id)
         if match_data is None:
             return {
                 "ok": False,
@@ -1260,6 +1312,8 @@ class LOOAnalyzer:
         include_teleport: bool = True,
         tol: float = 1e-10,
         max_iter: int = 400,
+        *,
+        event_id: int | None = None,
     ) -> dict[str, Any]:
         """
         Compute exact change in an entity's log-odds score if match is removed.
@@ -1277,6 +1331,7 @@ class LOOAnalyzer:
         return self._impact_of_match_on_entity_variant(
             match_id,
             entity_id,
+            event_id=event_id,
             include_teleport=include_teleport,
             solve_strategy="exact",
             combine_rhs=True,
@@ -1292,6 +1347,7 @@ class LOOAnalyzer:
         entity_id: int,
         *,
         variant: str,
+        event_id: int | None = None,
         include_teleport: bool = True,
         tol: float = 1e-10,
         max_iter: int = 400,
@@ -1359,6 +1415,7 @@ class LOOAnalyzer:
         return self._impact_of_match_on_entity_variant(
             match_id,
             entity_id,
+            event_id=event_id,
             include_teleport=include_teleport,
             tol=tol,
             max_iter=max_iter,
@@ -1426,7 +1483,8 @@ class LOOAnalyzer:
                 (
                     ref,
                     self._estimate_match_flux(
-                        ref.match_id, entity_id, use_numba=use_numba
+                        ref.match_id, entity_id,
+                        event_id=ref.event_id, use_numba=use_numba,
                     ),
                 )
                 for ref in entity_matches
@@ -1448,6 +1506,7 @@ class LOOAnalyzer:
                     match_ref.match_id,
                     entity_id,
                     variant=variant,
+                    event_id=match_ref.event_id,
                     include_teleport=include_teleport,
                 )
                 return match_ref, impact
@@ -1482,6 +1541,7 @@ class LOOAnalyzer:
                     match_ref.match_id,
                     entity_id,
                     variant=variant,
+                    event_id=match_ref.event_id,
                     include_teleport=include_teleport,
                 )
 
