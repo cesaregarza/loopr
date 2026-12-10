@@ -27,7 +27,9 @@ games and the organizer records who played.
 - **Check that the pools overlap.** Use `assess_dataset_fit(...).to_dataframe()`
   to inspect appearance coverage and connectivity. The default leaderboard
   keeps the largest connected component. If two leagues have entirely separate
-  players and opponents, publish a ranking for each league.
+  players and opponents, publish a ranking for each league. To see how far down
+  your leaderboard individual ranks stay reproducible, run the
+  [ranking support diagnostic](ranking-support.md).
 
 If some lineups recur and their players also compete apart, you can compare
 the default ranking with `method="lineup"`. It fits a shared term for a
