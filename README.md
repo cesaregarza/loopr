@@ -18,6 +18,19 @@ The stable public API is:
 
 `LOOPREngine` is currently an alias for `ExposureLogOddsEngine`.
 
+## When to use LOOPR
+
+Use LOOPR for a post-tournament individual leaderboard when familiar players
+compete in changing lineups. A player's history follows their ID across teams.
+Matches they play apart help distinguish teammates who previously shared every
+win and loss.
+
+If you need a rating update after every match, an online model such as OpenSkill
+can update just the players who took part. For a periodic leaderboard, you can
+rebuild once after the event and serve the saved rankings between events.
+For roster requirements, match forecasts, and a comparison against Splatoon
+peer votes, see [Choosing LOOPR for your competition](docs/when-to-use-loopr.md).
+
 ## Installation
 
 With Python 3.10 or later, install the current checkout in a virtual environment:
