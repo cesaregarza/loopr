@@ -208,6 +208,20 @@ def _normalize_and_fill_dangling(adjacency_csr, teleport_vector):
     return adjacency, col_sums
 
 
+def _without_dangling_fill(
+    filled_csc: sp.csc_matrix, col_sums: np.ndarray
+) -> sp.csr_matrix:
+    """Return the transition with its teleport-filled dangling columns left empty."""
+    counts = np.diff(filled_csc.indptr)
+    kept = col_sums > 0
+    entries = np.repeat(kept, counts)
+    indptr = np.concatenate(([0], np.cumsum(np.where(kept, counts, 0))))
+    return sp.csc_matrix(
+        (filled_csc.data[entries], filled_csc.indices[entries], indptr),
+        shape=filled_csc.shape,
+    ).tocsr()
+
+
 def get_sparse_matrices(
     engine,
     matches_df: pl.DataFrame,
@@ -945,9 +959,17 @@ class LOOAnalyzer:
         self._loss_solver.prepare()
 
     @cached_property
-    def _power_matrices(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
-        """Create row-oriented sparse matrices on the first adaptive query."""
-        return self.A_win.tocsr(), self.A_loss.tocsr()
+    def _adaptive_matrices(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """Create row-oriented sparse matrices on the first adaptive query.
+
+        Only the adaptive solver may use these. It scales every dangling column
+        by zero and sends that mass through the prior, so the teleport fill is
+        left out here. The other strategies read the fill in A_win and A_loss.
+        """
+        return (
+            _without_dangling_fill(self.A_win, self.T_win),
+            _without_dangling_fill(self.A_loss, self.T_loss),
+        )
 
     def _compute_score_at(
         self,
@@ -1143,7 +1165,7 @@ class LOOAnalyzer:
         )
 
         power_win, power_loss = (
-            self._power_matrices if solve_strategy == "adaptive" else (None, None)
+            self._adaptive_matrices if solve_strategy == "adaptive" else (None, None)
         )
 
         s_win_new, aux_win = loo_update_graph_exact(
