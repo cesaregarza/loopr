@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
@@ -5,6 +7,8 @@ import pytest
 from loopr import ExposureLogOddsConfig, LOOPREngine
 from loopr.analysis.loo_analyzer import (
     CachedMatch,
+    EntityMatchRef,
+    LOOAnalyzer,
     delta_rho_for_match,
     exposures_for_match,
 )
@@ -381,3 +385,50 @@ def test_shared_perturbation_matches_scalar_screening(event_local_schedule, step
     assert got == expected
     with pytest.raises(ValueError):
         engine.analyze_match_impacts(7, [1], event_id=10, perturbation_steps=0)
+
+
+def test_match_cache_keeps_rated_players_and_per_side_references():
+    frame = pl.DataFrame(
+        {
+            "match_id": [1, 1, 2, 3],
+            "tournament_id": [10, 20, 10, 10],
+            "winners": [[7, 8], [7], [99], [9, 7]],
+            "losers": [[9, 99], [8], [7], []],
+            "w_m": [2.0, 1.0, 1.0, 1.0],
+            "share": [0.5, 0.25, 0.1, 0.1],
+        }
+    )
+    # Player 99 has no rating. Match 2 has no rated winner and match 3 no loser.
+    stub = SimpleNamespace(
+        matches_df=frame, node_to_idx={7: 0, 8: 1, 9: 2}, _total_exposure=2.0
+    )
+    cache, index = LOOAnalyzer._build_match_cache(stub)
+
+    assert list(cache) == [1, 2, 3]
+    assert cache[2] == {10: None} and cache[3] == {10: None}
+    team, single = cache[1][10], cache[1][20]
+    for match, winners, losers in ((team, [0, 1], [2]), (single, [0], [1])):
+        assert match.winner_indices.tolist() == winners
+        assert match.loser_indices.tolist() == losers
+        assert match.participant_indices.tolist() == winners + losers
+        for indices in (
+            match.winner_indices, match.loser_indices, match.participant_indices
+        ):
+            assert indices.dtype == np.int32
+    assert (team.pair_weight, team.sigma) == (1.0, 0.25)
+    assert (single.pair_weight, single.sigma) == (1.0, 0.125)
+    assert team.estimated_bytes() == 40
+
+    def ref(event_id: int, is_win: bool) -> EntityMatchRef:
+        return EntityMatchRef(match_id=1, event_id=event_id, is_win=is_win)
+
+    assert list(index) == [7, 8, 9]
+    assert index == {
+        7: (ref(10, True), ref(20, True)),
+        8: (ref(10, True), ref(20, False)),
+        9: (ref(10, False),),
+    }
+
+    stub.matches_df = pl.concat([frame, frame.head(1)])
+    with pytest.raises(ValueError, match="Duplicate match_id 1 in event_id 10"):
+        LOOAnalyzer._build_match_cache(stub)

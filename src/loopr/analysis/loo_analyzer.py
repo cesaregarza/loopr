@@ -894,59 +894,68 @@ class LOOAnalyzer:
         dict[int, tuple[EntityMatchRef, ...]],
     ]:
         """Pre-compute compact per-match records and entity-to-match lookup."""
+        frame = self.matches_df
+
+        def values(*names: str, default: Any) -> list:
+            for name in names:
+                if name in frame.columns:
+                    return frame[name].to_list()
+            return [default] * frame.height
+
+        node_index = self.node_to_idx.get
         cache: dict[int, dict[int | None, CachedMatch | None]] = {}
         entity_match_index: dict[int, list[EntityMatchRef]] = defaultdict(list)
 
-        for row in self.matches_df.iter_rows(named=True):
-            mid = row["match_id"]
-            event_id = row.get("tournament_id")
+        for mid, event_id, winners, losers, weight, share in zip(
+            frame["match_id"].to_list(),
+            values("tournament_id", default=None),
+            values("winners", default=None),
+            values("losers", default=None),
+            values("weight", "w_m", default=0.0),
+            values("share", default=0.0),
+        ):
             by_event = cache.setdefault(mid, {})
             if event_id in by_event:
                 raise ValueError(
                     f"Duplicate match_id {mid} in event_id {event_id}; "
                     "leave-one-out analysis requires a unique match within each event"
                 )
-            winners = row.get("winners", []) or []
-            losers = row.get("losers", []) or []
+            winners = winners or []
+            losers = losers or []
             if not isinstance(winners, list):
-                winners = [winners] if winners is not None else []
+                winners = [winners]
             if not isinstance(losers, list):
-                losers = [losers] if losers is not None else []
-            weight = float(row.get("weight", row.get("w_m", 0.0)))
-            share = float(row.get("share", 0.0))
+                losers = [losers]
+            weight = float(weight)
+            share = float(share)
 
-            w_idx = [
-                self.node_to_idx[p] for p in winners if p in self.node_to_idx
-            ]
-            l_idx = [
-                self.node_to_idx[p] for p in losers if p in self.node_to_idx
-            ]
-            if not w_idx or not l_idx:
+            # Rated players only, each ID beside its node index.
+            won = [(p, i) for p in winners if (i := node_index(p)) is not None]
+            lost = [(p, i) for p in losers if (i := node_index(p)) is not None]
+            if not won or not lost:
                 by_event[event_id] = None
                 continue
 
-            participant_indices = np.array(w_idx + l_idx, dtype=np.int32)
-            pair_weight = weight / (len(w_idx) * len(l_idx))
+            # One array per match: the winner and loser indices are views of it.
+            participant_indices = np.array(
+                [i for _, i in won] + [i for _, i in lost], dtype=np.int32
+            )
             sigma = share / self._total_exposure if self._total_exposure > 0 else 0.0
-
             by_event[event_id] = CachedMatch(
-                winner_indices=np.array(w_idx, dtype=np.int32),
-                loser_indices=np.array(l_idx, dtype=np.int32),
+                winner_indices=participant_indices[: len(won)],
+                loser_indices=participant_indices[len(won) :],
                 participant_indices=participant_indices,
-                pair_weight=float(pair_weight),
+                pair_weight=weight / (len(won) * len(lost)),
                 sigma=float(sigma),
             )
 
-            for player_id in winners:
-                if player_id in self.node_to_idx:
-                    entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=True)
-                    )
-            for player_id in losers:
-                if player_id in self.node_to_idx:
-                    entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=False)
-                    )
+            # Every player on one side shares a single immutable reference.
+            win_ref = EntityMatchRef(match_id=mid, event_id=event_id, is_win=True)
+            loss_ref = EntityMatchRef(match_id=mid, event_id=event_id, is_win=False)
+            for player_id, _ in won:
+                entity_match_index[player_id].append(win_ref)
+            for player_id, _ in lost:
+                entity_match_index[player_id].append(loss_ref)
 
         frozen_index = {
             entity_id: tuple(refs)
