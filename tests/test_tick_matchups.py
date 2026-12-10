@@ -1,5 +1,7 @@
+import numpy as np
 import polars as pl
 from polars.testing import assert_frame_equal
+from scipy.sparse import coo_matrix
 
 from loopr.algorithms._tick_matchups import TournamentMatchups
 from loopr.core.preparation import (
@@ -46,8 +48,30 @@ def test_cached_matchups_match_per_game_edges_when_weights_change():
         assert cached.node_ids == reference.node_ids
         assert cached.participants == participants_by_tournament(reference.matches)
         # Input row order is independent of the order in which the cache was built.
-        actual = cached.weighted_edges(weighted.reverse()).sort(sort_by)
-        assert_frame_equal(actual, reference.edges.sort(sort_by))
+        actual = cached.weighted_edges(weighted.reverse())
+        assert_frame_equal(actual.sort(sort_by), reference.edges.sort(sort_by))
+
+        # Build the reference from independent player IDs, ignoring table order.
+        ref_rows = reference.edges.rows(named=True)
+        expected = coo_matrix(
+            (
+                [row["weight_sum"] for row in ref_rows],
+                (
+                    [reference.node_ids.index(row["loser_user_id"]) for row in ref_rows],
+                    [reference.node_ids.index(row["winner_user_id"]) for row in ref_rows],
+                ),
+            ),
+            shape=(len(reference.node_ids), len(reference.node_ids)),
+        ).tocsr()
+        adjacency = cached.adjacency(actual["weight_sum"].to_numpy())
+        np.testing.assert_allclose(adjacency.toarray(), expected.toarray())
+        assert adjacency.nnz == expected.nnz
+        # Reweighting the current tick must never overwrite a previous matrix.
+        np.testing.assert_allclose(
+            cached.adjacency(-actual["weight_sum"].to_numpy()).toarray(),
+            -expected.toarray(),
+        )
+        np.testing.assert_allclose(adjacency.toarray(), expected.toarray())
         if strengths.get(20) == 0:
             zero_edges = actual.filter(pl.col("loser_user_id") == 12)
             assert zero_edges.height == 2

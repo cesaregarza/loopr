@@ -18,9 +18,8 @@ from loopr.core import (
     VolumeInverseTeleport,
     WinsProportional,
     compute_denominators,
-    edges_to_triplets,
     normalize_edges,
-    pagerank_sparse,
+    pagerank_from_adjacency,
 )
 from loopr.core.logging import get_logger
 from loopr.core.preparation import prepare_weighted_matches
@@ -219,7 +218,6 @@ class TickTockEngine:
 
         node_ids = matchups.node_ids
         node_to_idx = matchups.node_to_idx
-        n = len(node_ids)
 
         # Denominators + normalization (legacy smoothing semantics)
         denoms = compute_denominators(
@@ -230,19 +228,12 @@ class TickTockEngine:
         )
         edges = normalize_edges(edges, denoms, loser_column="loser_user_id")
 
-        # Triplets
-        rows, cols, w = edges_to_triplets(
-            edges,
-            node_to_idx,
-            source_column="loser_user_id",
-            target_column="winner_user_id",
-            weight_column="normalized_weight",
-        )
+        adjacency = matchups.adjacency(edges["normalized_weight"].to_numpy())
 
         # Teleport
         v = self.teleport_strategy(node_ids, edges, "loser_user_id")
 
-        # Row PR with deficit redistribution (pagerank_sparse should handle dangling/deficit when configured)
+        # Row-oriented PageRank uses the existing dangling-node policy.
         pr_cfg = PageRankConfig(
             alpha=self.config.pagerank.alpha,
             tol=self.config.pagerank.tol,
@@ -250,7 +241,7 @@ class TickTockEngine:
             orientation="row",
             redistribute_dangling=True,
         )
-        r = pagerank_sparse(rows, cols, w, n, v, pr_cfg)
+        r = pagerank_from_adjacency(adjacency, v, pr_cfg)
 
         return {
             "pagerank": r,

@@ -1,7 +1,10 @@
 """Fixed roster membership for the tournament-strength iterations of one fit."""
 
+from functools import cached_property
+
 import numpy as np
 import polars as pl
+from scipy.sparse import csr_matrix
 
 from loopr.core.preparation import (
     _assign_match_rosters,
@@ -46,6 +49,24 @@ class TournamentMatchups:
         counts = pairs["matchup_index"].list.len().to_numpy().astype(np.intp)
         self._starts = np.cumsum(counts) - counts
         self._matchup_indices = pairs["matchup_index"].explode().to_numpy()
+
+    @cached_property
+    def _adjacency_layout(self) -> csr_matrix:
+        # Each directed pair occurs once. Store its position in weighted_edges
+        # as the sparse value so later ticks only gather the new weights.
+        nodes = np.asarray(self.node_ids)
+        rows = np.searchsorted(nodes, self._edges["loser_user_id"].to_numpy())
+        cols = np.searchsorted(nodes, self._edges["winner_user_id"].to_numpy())
+        positions = np.arange(len(rows), dtype=np.intp)
+        return csr_matrix((positions, (rows, cols)), shape=(len(nodes), len(nodes)))
+
+    def adjacency(self, normalized_weights: np.ndarray) -> csr_matrix:
+        """Build this tick's adjacency using the fixed directed matchup pattern."""
+        layout = self._adjacency_layout
+        return csr_matrix(
+            (normalized_weights[layout.data], layout.indices, layout.indptr),
+            shape=layout.shape,
+        )
 
     def weighted_edges(self, games: pl.DataFrame) -> pl.DataFrame:
         totals = games.group_by(_MATCHUP).agg(pl.col("weight").sum())
