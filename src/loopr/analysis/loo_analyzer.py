@@ -7,7 +7,9 @@ using low-rank PageRank updates via Sherman-Morrison-Woodbury formula.
 from __future__ import annotations
 
 import logging
+import operator
 from collections import defaultdict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from functools import cached_property
@@ -1125,35 +1127,13 @@ class LOOAnalyzer:
             "event_id": match_ref.event_id,
         }
 
-    def _impact_of_match_on_entity_variant(
-        self,
-        match_id: int,
-        entity_id: int,
-        *,
-        event_id: int | None,
-        include_teleport: bool,
-        solve_strategy: str,
-        combine_rhs: bool,
-        approx_steps: int,
-        use_numba: bool,
-        tol: float,
-        max_iter: int,
-        score_tolerance: float = 1e-3,
-    ) -> dict[str, Any]:
-        k = self.node_index_for_entity(entity_id)
-        if k is None:
-            return {
-                "ok": False,
-                "reason": f"entity_id {entity_id} not found in node mapping",
-            }
-
-        match_data = self._cached_match(match_id, event_id)
-        if match_data is None:
-            return {
-                "ok": False,
-                "reason": f"match_id {match_id} not found or has no valid edges",
-            }
-
+    def _solve_removed_match(
+        self, match_data: CachedMatch, *, include_teleport: bool,
+        solve_strategy: str = "exact", score_target: tuple[int, float, float] | None = None,
+        combine_rhs: bool = True, approx_steps: int = 3, use_numba: bool = False,
+        tol: float = 1e-10, max_iter: int = 400,
+    ) -> tuple[tuple[np.ndarray, dict], tuple[np.ndarray, dict]]:
+        """Solve for both rank vectors after removing one match."""
         rows_w, cols_w, wts_w = match_data.triplets("win")
         rows_l, cols_l, wts_l = match_data.triplets("loss")
         delta_rho = (
@@ -1162,15 +1142,8 @@ class LOOAnalyzer:
             else None
         )
 
-        refs = self._entity_match_index.get(entity_id, ())
-        isolated = len(refs) == 1 and k in match_data.participant_indices
-        # An isolated player's exposure can reach the numerical floor. Use the
-        # stationary inflow formula below directly in that case.
-        adaptive = solve_strategy == "adaptive"
-        graph_strategy = "exact" if adaptive and isolated else solve_strategy
-        graph_target = (k, self.lam, score_tolerance / 2) if adaptive else None
         power_win, power_loss = (
-            self._power_matrices if graph_strategy == "adaptive" else (None, None)
+            self._power_matrices if solve_strategy == "adaptive" else (None, None)
         )
 
         s_win_new, aux_win = loo_update_graph_exact(
@@ -1186,8 +1159,8 @@ class LOOAnalyzer:
             tol=tol,
             max_iter=max_iter,
             R_solve=self._win_solver.solve,
-            solve_strategy=graph_strategy,
-            score_target=graph_target,
+            solve_strategy=solve_strategy,
+            score_target=score_target,
             power_matrix=power_win,
             combine_rhs=combine_rhs,
             approx_steps=approx_steps,
@@ -1211,8 +1184,8 @@ class LOOAnalyzer:
             tol=tol,
             max_iter=max_iter,
             R_solve=self._loss_solver.solve,
-            solve_strategy=graph_strategy,
-            score_target=graph_target,
+            solve_strategy=solve_strategy,
+            score_target=score_target,
             power_matrix=power_loss,
             combine_rhs=combine_rhs,
             approx_steps=approx_steps,
@@ -1223,20 +1196,69 @@ class LOOAnalyzer:
                 "s_loss_new", s_loss_new, aux_loss.get("rho_new", self.rho)
             )
 
+        return (s_win_new, aux_win), (s_loss_new, aux_loss)
+
+    def _impact_of_match_on_entity_variant(
+        self,
+        match_id: int,
+        entity_id: int,
+        *,
+        event_id: int | None,
+        include_teleport: bool,
+        solve_strategy: str = "exact",
+        combine_rhs: bool = True,
+        approx_steps: int = 3,
+        use_numba: bool = False,
+        tol: float = 1e-10,
+        max_iter: int = 400,
+        score_tolerance: float = 1e-3,
+        shared_update: tuple[tuple[np.ndarray, dict], tuple[np.ndarray, dict]] | None = None,
+    ) -> dict[str, Any]:
+        k = self.node_index_for_entity(entity_id)
+        if k is None:
+            return {
+                "ok": False,
+                "reason": f"entity_id {entity_id} not found in node mapping",
+            }
+
+        match_data = self._cached_match(match_id, event_id)
+        if match_data is None:
+            return {
+                "ok": False,
+                "reason": f"match_id {match_id} not found or has no valid edges",
+            }
+
+        refs = self._entity_match_index.get(entity_id, ())
+        isolated = len(refs) == 1 and k in match_data.participant_indices
+        # An isolated player's exposure can reach the numerical floor. Use the
+        # stationary inflow formula below directly in that case.
+        adaptive = solve_strategy == "adaptive"
+        graph_strategy = "exact" if adaptive and isolated else solve_strategy
+        graph_target = (k, self.lam, score_tolerance / 2) if adaptive else None
+        if shared_update is None:
+            shared_update = self._solve_removed_match(
+                match_data, include_teleport=include_teleport, solve_strategy=graph_strategy,
+                score_target=graph_target, combine_rhs=combine_rhs, approx_steps=approx_steps,
+                use_numba=use_numba, tol=tol, max_iter=max_iter,
+            )
+        (s_win_new, aux_win), (s_loss_new, aux_loss) = shared_update
+        new_win, new_loss = float(s_win_new[k]), float(s_loss_new[k])
         rho_new = aux_win.get("rho_new", self.rho) if include_teleport else self.rho
         old_score = float(self.actual_scores[k])
         if graph_strategy == "exact" and isolated:
             # After a player's last match disappears, their only inflow is
             # proportional to rho_new[k]. Form the ratio before multiplying by
             # that tiny floor to avoid cancellation in the low-rank correction.
+            _, cols_w, wts_w = match_data.triplets("win")
+            _, cols_l, wts_l = match_data.triplets("loss")
             win_factor = _isolated_inflow_factor(
                 s_win_new, self.T_win, cols_w, wts_w, self.alpha
             )
             loss_factor = _isolated_inflow_factor(
                 s_loss_new, self.T_loss, cols_l, wts_l, self.alpha
             )
-            s_win_new[k] = rho_new[k] * win_factor
-            s_loss_new[k] = rho_new[k] * loss_factor
+            new_win = float(rho_new[k] * win_factor)
+            new_loss = float(rho_new[k] * loss_factor)
             new_score_computed = float(
                 np.log((win_factor + self.lam) / (loss_factor + self.lam))
             )
@@ -1280,14 +1302,14 @@ class LOOAnalyzer:
             },
             "new": {
                 "score": new_score,
-                "s_win": float(s_win_new[k]),
-                "s_loss": float(s_loss_new[k]),
+                "s_win": new_win,
+                "s_loss": new_loss,
                 "rho": float(rho_new[k]),
             },
             "delta": {
                 "score": score_delta,
-                "s_win": float(s_win_new[k] - self.s_win[k]),
-                "s_loss": float(s_loss_new[k] - self.s_loss[k]),
+                "s_win": float(new_win - self.s_win[k]),
+                "s_loss": float(new_loss - self.s_loss[k]),
                 "rho": float(rho_new[k] - self.rho[k]),
             },
             "internals": {
@@ -1340,6 +1362,32 @@ class LOOAnalyzer:
             tol=tol,
             max_iter=max_iter,
         )
+
+    def impacts_of_match_on_entities(
+        self, match_id: int, entity_ids: Iterable[int], include_teleport: bool = True,
+        *, event_id: int | None = None, perturbation_steps: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Share the rank vectors for exact or fixed-step perturbation reports."""
+        strategy = "exact" if perturbation_steps is None else "neumann"
+        steps = 3 if perturbation_steps is None else operator.index(perturbation_steps)
+        if isinstance(perturbation_steps, bool) or steps < 1:
+            raise ValueError("perturbation_steps must be a positive integer")
+        requested = list(entity_ids)
+        update = None
+        if any(entity_id in self.node_to_idx for entity_id in requested):
+            match = self._cached_match(match_id, event_id)
+            if match is not None:
+                update = self._solve_removed_match(
+                    match, include_teleport=include_teleport, solve_strategy=strategy,
+                    approx_steps=steps,
+                )
+        return [
+            self._impact_of_match_on_entity_variant(
+                match_id, entity_id, event_id=event_id, include_teleport=include_teleport,
+                solve_strategy=strategy, approx_steps=steps, shared_update=update,
+            )
+            for entity_id in requested
+        ]
 
     def impact_of_match_on_entity_variant(
         self,

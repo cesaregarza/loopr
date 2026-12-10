@@ -315,3 +315,69 @@ def test_adaptive_impact_selects_the_requested_event(event_local_schedule):
         changes.append(adaptive["delta"]["score"])
         assert abs(adaptive["new"]["score"] - exact["new"]["score"]) <= 1e-4
     assert changes[0] * changes[1] < 0
+
+
+@pytest.mark.parametrize("teleport", [False, True])
+def test_shared_match_impacts_solve_once_and_preserve_each_report(monkeypatch, teleport):
+    from loopr.analysis import loo_analyzer as module
+
+    # Removing match 7 isolates players 11 and 12. Player 30 did not appear in 7.
+    matches = pl.DataFrame({
+        "event_id": [1, 1, 1], "match_id": [7, 8, 9],
+        "winner_id": [1, 2, 3], "loser_id": [2, 3, 2],
+    })
+    players = pl.DataFrame({
+        "event_id": [1] * 4, "group_id": [1, 1, 2, 3], "entity_id": [11, 12, 20, 30],
+    })
+    engine = LOOPREngine(config=ExposureLogOddsConfig(use_tick_tock_active=False),
+                         now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    ids = [12, 30, 11, 20, -1, 12]
+    expected = [engine.analyze_match_impact(7, p, teleport) for p in ids]
+    original = module.loo_update_graph_exact
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "loo_update_graph_exact", counted)
+    assert engine.analyze_match_impacts(7, iter(ids), teleport) == expected
+    assert len(calls) == 2
+    assert engine.analyze_match_impacts(7, []) == []
+    assert engine.analyze_match_impacts(7, [-1]) == [expected[4]]
+    assert not engine.analyze_match_impacts(900, [11])[0]["ok"]
+    assert len(calls) == 2
+
+
+def test_shared_match_impacts_respect_event_and_refit(event_local_schedule):
+    matches, players = event_local_schedule
+    engine = LOOPREngine(config=ExposureLogOddsConfig(use_tick_tock_active=False),
+                         now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    with pytest.raises(ValueError, match="specify event_id"):
+        engine.analyze_match_impacts(7, [2, 1])
+    reports = engine.analyze_match_impacts(7, [2, 1], event_id=10)
+    expected = [engine.analyze_match_impact(7, p, event_id=10) for p in (2, 1)]
+    assert reports == expected
+    engine.rank_entities(matches.with_columns(winner_id=pl.col("loser_id"),
+                                               loser_id=pl.col("winner_id")), players)
+    revised = engine.analyze_match_impacts(7, [2, 1], event_id=10)
+    assert revised[0]["delta"]["score"] == pytest.approx(-reports[0]["delta"]["score"])
+
+
+@pytest.mark.parametrize("steps", [2, 4])
+def test_shared_perturbation_matches_scalar_screening(event_local_schedule, steps):
+    matches, players = event_local_schedule
+    engine = LOOPREngine(now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    got = engine.analyze_match_impacts(7, [1, 2], event_id=10, perturbation_steps=steps)
+    analyzer = engine.get_loo_analyzer()
+    assert analyzer._win_solver._solve is None
+    assert analyzer._loss_solver._solve is None
+    expected = [analyzer.impact_of_match_on_entity_variant(
+        7, p, variant=f"perturb_{steps}", event_id=10
+    ) for p in (1, 2)]
+    assert got == expected
+    with pytest.raises(ValueError):
+        engine.analyze_match_impacts(7, [1], event_id=10, perturbation_steps=0)

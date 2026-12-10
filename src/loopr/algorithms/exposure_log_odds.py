@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -635,6 +636,23 @@ class ExposureLogOddsEngine:
             )
         return self._loo_analyzer.impact_of_match_on_entity(
             match_id, entity_id, include_teleport, event_id=event_id
+        )
+
+    def analyze_match_impacts(
+        self, match_id: int, entity_ids: Iterable[int], include_teleport: bool = True,
+        *, event_id: int | None = None, perturbation_steps: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Compute effects of removing one match for several players at once.
+
+        By default reports match successive exact analyze_match_impact calls in
+        input order. A positive perturbation_steps uses that many terms of the
+        Neumann approximation for shortlisting. Any fitted player can be requested.
+        """
+        if self._loo_analyzer is None:
+            self.prepare_loo_analyzer(defer_solvers=True)
+        return self._loo_analyzer.impacts_of_match_on_entities(
+            match_id, entity_ids, include_teleport, event_id=event_id,
+            perturbation_steps=perturbation_steps,
         )
 
     def analyze_entity_matches(

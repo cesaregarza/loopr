@@ -24,6 +24,12 @@ engine.prepare_loo_analyzer()
 impact = engine.analyze_match_impact(match_id=10, entity_id=1)
 print(impact["delta"]["score"])
 
+# Exact effects of one result on several players, in the requested order.
+impacts = engine.analyze_match_impacts(match_id=10, entity_ids=[1, 2, 3])
+
+# The fixed-step screening pass can share the same work across a roster.
+shortlist_impacts = engine.analyze_match_impacts(10, [1, 2, 3], perturbation_steps=2)
+
 entity_impacts = engine.analyze_entity_matches(
     entity_id=1,
     limit=20,
@@ -65,6 +71,18 @@ with columns such as:
 - `abs_delta`
 - `win_pr_delta`
 - `loss_pr_delta`
+
+### Computing a match report for several players
+
+Removing one match gives a single updated win vector and a single updated loss vector for the entire field. `analyze_match_impacts` computes them once for the requested players. Pass any fitted player IDs, including people who did not play the match. Results follow input order and repeated IDs produce repeated reports. With `perturbation_steps=2` the same sharing applies to the two-term screening calculation.
+
+On a historical 4v4 schedule of 1,214 matches, 1,066 players and 24 tournaments, exact reports for all eight participants in 20 sampled matches took a median 462 ms as separate calls and 64 ms as batched calls. Five alternating single-thread measurements followed a warm-up and shared the same prepared analyzer. On that schedule a two-pass report for the 32 players with the most matches took 3.21 seconds with player-wise calls and 1.60 seconds after grouping each pass by event and match. Both paths selected the same player-match pairs and returned identical reports. These timings cover computation after the model and analyzer were prepared.
+
+To reproduce the API comparison on a generated schedule from a checkout, use the included benchmark.
+
+```sh
+OPENBLAS_NUM_THREADS=1 POLARS_MAX_THREADS=1 PYTHONPATH=src python benchmarks/benchmark_shared_match.py
+```
 
 ## Runtime Diagnostics
 
