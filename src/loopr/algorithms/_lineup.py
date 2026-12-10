@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections import Counter
-
 import numpy as np
 import polars as pl
 from scipy.sparse import csr_matrix, hstack
@@ -66,27 +64,43 @@ def solve_lineup_ridge(design: csr_matrix, weights: np.ndarray) -> np.ndarray:
 
 def _with_recurring_lineups(design: csr_matrix, matches: pl.DataFrame) -> csr_matrix:
     """Give repeated multi-player rosters their own regularized coefficients."""
-    rosters = [
-        (tuple(sorted(a)), tuple(sorted(b)))
-        for a, b in matches.select("winners", "losers").iter_rows()
-    ]
-    counts = Counter()
-    for (a, b), weight in zip(rosters, matches["weight"]):
-        if weight > 0:
-            counts.update(side for side in {a, b} if len(side) > 1)
-    recurrent = {
-        side: i for i, side in enumerate(sorted(s for s, n in counts.items() if n >= 2))
-    }
-    if not recurrent:
+    games = matches.height
+    # One row per side: the winners of every game, then the losers.
+    sides = pl.DataFrame(
+        {
+            "roster": pl.concat([matches["winners"], matches["losers"]]).list.sort(),
+            "game": np.tile(np.arange(games), 2),
+            "sign": np.repeat([1.0, -1.0], games),
+            "counted": np.tile(matches["weight"].to_numpy() > 0, 2),
+        }
+    )
+    # A roster recurs when it appears in at least two games of positive weight.
+    # Facing itself in one game counts once.
+    recurrent = (
+        sides.filter(pl.col("roster").list.len() > 1)
+        .group_by("roster")
+        .agg(
+            "game",
+            "sign",
+            pl.col("game").filter(pl.col("counted")).n_unique().alias("appearances"),
+        )
+        .filter(pl.col("appearances") >= 2)
+    )
+    if recurrent.is_empty():
         return design
-    rows, columns, signs = [], [], []
-    for row, (a, b) in enumerate(rosters):
-        for side, sign in ((a, 1.0), (b, -1.0)):
-            if side in recurrent:
-                rows.append(row)
-                columns.append(recurrent[side])
-                signs.append(sign)
-    block = csr_matrix((signs, (rows, columns)), shape=(matches.height, len(recurrent)))
+    # Columns follow the sorted order of the rosters, whatever the group order.
+    rosters = recurrent["roster"].to_list()
+    by_roster = sorted(range(len(rosters)), key=rosters.__getitem__)
+    column = np.empty(len(rosters), dtype=np.intp)
+    column[by_roster] = np.arange(len(rosters))
+    columns = np.repeat(column, recurrent["game"].list.len().to_numpy())
+    block = csr_matrix(
+        (
+            recurrent["sign"].explode().to_numpy(),
+            (recurrent["game"].explode().to_numpy(), columns),
+        ),
+        shape=(games, len(rosters)),
+    )
     return hstack((design, block), format="csr")
 
 
