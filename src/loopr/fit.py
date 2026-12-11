@@ -155,9 +155,11 @@ def assess_dataset_fit(
     matches: pl.DataFrame,
     participants: pl.DataFrame,
     appearances: pl.DataFrame | None = None,
+    *,
+    as_of: float | str | None = None,
 ) -> DatasetFitReport:
     """Assess whether a dataset matches LOOPR's main modeling assumptions."""
-    prepared = prepare_rank_inputs(matches, participants, appearances)
+    prepared = prepare_rank_inputs(matches, participants, appearances, as_of=as_of)
     competitive_matches = _competitive_matches(prepared.matches)
     roster_sizes = _roster_sizes(prepared.participants)
     multi_team_entities = _multi_team_entities(prepared.participants)
