@@ -521,11 +521,16 @@ class ExposureLogOddsEngine:
         self.logger.info(f"  - {self._loo_analyzer.A_win.nnz} win edges")
         self.logger.info(f"  - {self._loo_analyzer.A_loss.nnz} loss edges")
         self.logger.info(
-            f"  - {len(self._loo_analyzer._match_cache)} matches cached"
+            f"  - {matches_df.height} matches cached"
         )
 
     def analyze_match_impact(
-        self, match_id: int, entity_id: int, include_teleport: bool = True
+        self,
+        match_id: int,
+        entity_id: int,
+        include_teleport: bool = True,
+        *,
+        event_id: int | None = None,
     ) -> dict[str, Any]:
         """
         Analyze the impact of removing a match on an entity's score.
@@ -534,6 +539,7 @@ class ExposureLogOddsEngine:
         Uses pre-factorized solvers for extremely fast analysis.
 
         Args:
+            event_id: Disambiguates a match ID reused across events
             match_id: Match to analyze
             entity_id: Entity to check impact for
             include_teleport: Whether to include teleport vector changes
@@ -547,7 +553,7 @@ class ExposureLogOddsEngine:
             self.prepare_loo_analyzer()
 
         return self._loo_analyzer.impact_of_match_on_entity(
-            match_id, entity_id, include_teleport
+            match_id, entity_id, include_teleport, event_id=event_id
         )
 
     def analyze_entity_matches(

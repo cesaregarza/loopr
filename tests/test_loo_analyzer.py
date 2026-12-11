@@ -1,7 +1,8 @@
 import numpy as np
 import polars as pl
+import pytest
 
-from loopr import LOOPREngine
+from loopr import ExposureLogOddsConfig, LOOPREngine
 from loopr.analysis.loo_analyzer import (
     CachedMatch,
     delta_rho_for_match,
@@ -32,7 +33,7 @@ def test_compact_cache_reconstructs_triplets_and_teleport(
     engine.prepare_loo_analyzer()
     analyzer = engine.get_loo_analyzer()
 
-    assert isinstance(analyzer._match_cache[1], CachedMatch)
+    assert isinstance(analyzer._match_cache[1][999], CachedMatch)
 
     expected_rows_w, expected_cols_w, expected_wts_w = exposures_for_match(
         1, analyzer.matches_df, analyzer.players_df, analyzer.node_to_idx, "win"
@@ -106,6 +107,7 @@ def test_analyze_entity_matches_limit_none_skips_flux_prefilter(
         match_id: int,
         entity_id: int,
         *,
+        event_id: int | None,
         include_teleport: bool,
         solve_strategy: str,
         combine_rhs: bool,
@@ -243,3 +245,58 @@ def test_perturbation_variant_returns_ranked_impacts():
     assert df.height == 5
     assert "match_id" in df.columns
     assert "score_delta" in df.columns
+
+
+@pytest.fixture
+def event_local_schedule():
+    matches = pl.DataFrame({
+        "event_id": [10, 20], "match_id": [7, 7],
+        "winner_id": [1, 2], "loser_id": [2, 1],
+        "completed_at": [1_700_000_000] * 2,
+    })
+    participants = pl.DataFrame({
+        "event_id": [10, 10, 20, 20], "group_id": [1, 2, 1, 2],
+        "entity_id": [1, 2, 1, 2],
+    })
+    return matches, participants
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_event_local_impacts_match_single_row_refits(event_local_schedule, reverse):
+    matches, participants = event_local_schedule
+    if reverse:
+        matches = matches.reverse()
+    config = ExposureLogOddsConfig(
+        use_tick_tock_active=False, lambda_mode="fixed", fixed_lambda=0.01
+    )
+    engine = LOOPREngine(config=config, now_ts=1_700_000_000)
+    rankings = engine.rank_entities(matches, participants)
+    np.testing.assert_allclose(rankings["score"], 0.0, atol=1e-10)
+
+    with pytest.raises(ValueError, match="specify event_id"):
+        engine.analyze_match_impact(7, 1)
+    assert not engine.analyze_match_impact(7, 1, event_id=30)["ok"]
+
+    batch = engine.analyze_entity_matches(1)
+    assert sorted(batch["event_id"]) == [10, 20]
+    for event_id in [10, 20]:
+        refit = LOOPREngine(config=config, now_ts=1_700_000_000)
+        remaining = matches.filter(pl.col("event_id") != event_id)
+        expected = refit.rank_entities(remaining, participants).filter(
+            pl.col("entity_id") == 1
+        )["score"].item()
+        impact = engine.analyze_match_impact(7, 1, event_id=event_id)
+        row = batch.filter(pl.col("event_id") == event_id).row(0, named=True)
+        assert row["match_id"] == 7
+        assert row["is_win"] == (event_id == 10)
+        assert row["new_score"] == pytest.approx(expected, abs=1e-8)
+        assert impact["new"]["score"] == pytest.approx(expected, abs=1e-8)
+
+
+def test_loo_rejects_duplicate_match_within_event(event_local_schedule):
+    matches, participants = event_local_schedule
+    engine = LOOPREngine(now_ts=1_700_000_000)
+    engine.rank_entities(matches.with_columns(pl.lit(10).alias("event_id")), participants)
+
+    with pytest.raises(ValueError, match="Duplicate match_id 7 in event_id 10"):
+        engine.prepare_loo_analyzer()
