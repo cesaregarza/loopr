@@ -14,6 +14,11 @@ identical scores are ordered by ID. The tie policy changes rank numbers only.
 now means the Unix epoch. To fit only on earlier results, use
 [`as_of`](reference.md#dates-and-cutoffs).
 
+A fully connected schedule can now produce `usable_with_caution` if any
+teammates share every appearance. `loopr check` still exits with code 0 for
+this warning. [List the affected players](when-to-use-loopr.md#find-inseparable-teammates)
+with `--show-groups` or read `report.inseparable_groups` in Python.
+
 ## What's available
 
 - [Try a league](getting-started.md) with `loopr demo`, then use `rank_players`

@@ -17,9 +17,10 @@ loopr check matches.csv
 loopr rank matches.csv --output rankings.csv
 ```
 
-The check flags issues such as missing rosters and disconnected groups.
-A connected graph can still have two players who never played apart.
-Use [pair comparisons](#explain-a-players-rank) for close decisions.
+The check flags missing rosters, disconnected pools and teammates who
+never played apart. Add [`--show-groups`](when-to-use-loopr.md#find-inseparable-teammates)
+to see who shared every appearance. Use [pair comparisons](#explain-a-players-rank)
+for close decisions.
 
 ## Run a weekly tournament series
 

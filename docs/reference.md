@@ -19,6 +19,33 @@ game. Omit draws and unplayed games. Give everyone a unique, stable key.
 The shortcut groups identical lineups in one event. It doesn't infer distinct
 tournaments from dates.
 
+### Individual ranking suitability
+
+Both `loopr check` and `assess_dataset_fit` inspect resolved competitive
+matches across all pools after any cutoff. Players with no resolved games
+are outside this summary. The check runs without fitting scores.
+
+| Report field | Python | Meaning |
+| --- | --- | --- |
+| Players and matches | `report.metrics["player_count"]` and `report.metrics["resolved_match_count"]` | Distinct players and matches with both sides resolved |
+| Connected players | `report.metrics["entity_graph_largest_component_size"]` and `report.metrics["entity_graph_largest_component_fraction"]` | Players in the component with the most comparison share and their fraction of all players |
+| Unique lineups | `report.metrics["unique_lineup_count"]` | Distinct sets of teammates on one side, ignoring order, outcome, team names and repeats |
+| Median teammates | `report.metrics["median_teammates"]` | Median number of different teammates per player, excluding themselves |
+| Inseparable players | `report.metrics["inseparable_player_count"]` | Players who always shared a side with at least one other player whenever either played |
+| Inseparable groups | `report.inseparable_groups` | Sorted groups of player IDs with identical match and side histories |
+| Excluded players | `report.metrics["excluded_player_count"]` | Players outside the main component in this check |
+
+The check uses equal match weights. Decay and event weights can change
+which component a fitted leaderboard retains. Excluded and inseparable
+counts can overlap. A player outside the main component may also have
+played every match alongside the same teammate.
+
+One inseparable group triggers `usable_with_caution` unless a failing
+check already warrants `poor_fit`. Use `loopr check --show-groups` to list
+names from a single CSV or IDs from event tables. These groups describe
+the recorded lineups. Equal scores alone never trigger this warning.
+[Try a two-game example](when-to-use-loopr.md#find-inseparable-teammates)
+
 ### Ranking options
 
 - `method="pagerank"` uses [win and loss graphs](how-loopr-works.md). Try

@@ -136,9 +136,20 @@ def test_demo_and_check(tmp_path, capsys):
         "date,winners,losers\n2025-01-01,001| B ,C|D\n2025-01-02,E|F,G|H\n"
     )
     assert main(["check", str(source)]) == 1
-    assert "poor_fit" in capsys.readouterr().out
-    assert main(["check", str(source), "--as-of", "2025-01-02"]) == 0
-    assert "good_fit" in capsys.readouterr().out
+    disconnected = capsys.readouterr().out
+    assert "poor_fit" in disconnected
+    assert "Excluded players 4" in " ".join(disconnected.split())
+    assert "--show-groups" in disconnected
+    assert main(["check", str(source), "--as-of", "2025-01-02", "--show-groups"]) == 0
+    output = capsys.readouterr().out
+    assert output.startswith("usable_with_caution")
+    assert "'001', 'B'" in output and "'C', 'D'" in output
+    assert "'E'" not in output
+    summary = " ".join(output.split())
+    assert "Connected players 4 (100.0%)" in summary
+    assert "Inseparable players 4" in summary
+    assert "Inseparable groups 2" in summary
+    assert "Excluded players 0" in summary
     assert main(["rank", str(source), "--as-of", "2025-01-02"]) == 0
     rows = capsys.readouterr().out.splitlines()
     assert len(rows) == 5
@@ -160,3 +171,17 @@ def test_csv_errors(tmp_path, capsys):
     assert main(["rank", "--matches", str(path)]) == 2
     with pytest.raises(SystemExit):
         main(["rank", str(path), "--matches", str(path)])
+
+
+def test_check_group_ids_with_event_files(
+    single_match_neutral_tables, tmp_path, capsys
+):
+    args = ["check", "--show-groups"]
+    for key, table in single_match_neutral_tables.items():
+        path = tmp_path / (key + ".parquet")
+        table.write_parquet(path)
+        args.extend(["--" + key, str(path)])
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert "Inseparable groups\n  1, 2\n  5, 6\n" in output
+    assert "[warn] individual_separation" in output

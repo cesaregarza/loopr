@@ -11,7 +11,7 @@ import polars as pl
 
 from loopr._version import __version__
 from loopr.api import rank_entities
-from loopr.fit import assess_dataset_fit
+from loopr.fit import DatasetFitReport, assess_dataset_fit
 from loopr.players import _named_board, _player_tables
 
 
@@ -68,7 +68,12 @@ def _build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     rank = commands.add_parser("rank", help="Build a player leaderboard.")
     check = commands.add_parser(
-        "check", help="Check lineups and connectivity before ranking."
+        "check", help="Check whether results can distinguish individual players."
+    )
+    check.add_argument(
+        "--show-groups",
+        action="store_true",
+        help="List teammates who always appeared on the same side.",
     )
     demo = commands.add_parser("demo", help="Rank the built-in four-tournament league.")
     for command in (rank, check):
@@ -120,9 +125,47 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check(matches, participants, appearances, *, as_of=None) -> int:
+def _print_suitability(
+    report: DatasetFitReport, show_groups: bool, names: pl.DataFrame | None
+) -> None:
+    metrics = report.metrics
+    players = metrics["player_count"]
+    connected = metrics["entity_graph_largest_component_size"] or 0
+    typical = metrics["median_teammates"]
+    coverage = f"{connected:,} ({connected / players:.1%})" if players else "n/a"
+    print("\nIndividual ranking suitability")
+    for label, value in (
+        ("Players", f"{players:,}"),
+        ("Matches", f"{metrics['resolved_match_count']:,}"),
+        ("Connected players", coverage),
+        ("Unique lineups", f"{metrics['unique_lineup_count']:,}"),
+        ("Median teammates", f"{typical:g}" if typical is not None else "n/a"),
+        ("Inseparable players", f"{metrics['inseparable_player_count']:,}"),
+        ("Inseparable groups", f"{len(report.inseparable_groups):,}"),
+        ("Excluded players", f"{metrics['excluded_player_count']:,}"),
+    ):
+        print(f"  {label:<21} {value:>14}")
+    if metrics["excluded_player_count"]:
+        print(
+            "Excluded players are outside the main group before decay and event weighting."
+        )
+    if report.inseparable_groups:
+        if show_groups:
+            labels = dict(names.iter_rows()) if names is not None else {}
+            print("\nInseparable groups")
+            for group in report.inseparable_groups:
+                print("  " + ", ".join(repr(labels.get(i, i)) for i in group))
+        else:
+            print("Use --show-groups to list the inseparable teammates.")
+    print()
+
+
+def _check(
+    matches, participants, appearances, *, show_groups: bool, names=None, as_of=None
+) -> int:
     report = assess_dataset_fit(matches, participants, appearances, as_of=as_of)
     print(report.overall_status)
+    _print_suitability(report, show_groups, names)
     for item in report.checks:
         print(f"[{item.status}] {item.name}: {item.detail}")
     return int(report.overall_status == "poor_fit")
@@ -159,7 +202,13 @@ def _run(args: argparse.Namespace) -> int:
             now_ts=getattr(args, "now_ts", None),
         )
         if args.command == "check":
-            return _check(tables.matches, tables.participants, tables.appearances)
+            return _check(
+                tables.matches,
+                tables.participants,
+                tables.appearances,
+                show_groups=args.show_groups,
+                names=tables.names,
+            )
         board = tables.rank(
             component_policy=args.component_policy,
             method=args.method,
@@ -172,7 +221,13 @@ def _run(args: argparse.Namespace) -> int:
         participants = _read_table(args.participants)
         appearances = _read_table(args.appearances) if args.appearances else None
         if args.command == "check":
-            return _check(matches, participants, appearances, as_of=args.as_of)
+            return _check(
+                matches,
+                participants,
+                appearances,
+                as_of=args.as_of,
+                show_groups=args.show_groups,
+            )
         board = rank_entities(
             matches,
             participants,

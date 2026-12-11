@@ -26,6 +26,51 @@ games to tell them apart. Comparing the first player with the third gave
 **380 games** where they faced each other or only one played.
 [Match and roster data](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate)
 
+## Find inseparable teammates
+
+A connected schedule can still give two players exactly the same record.
+Save these two games as `matches.csv`.
+
+```csv
+date,winners,losers
+2025-06-01,Alice|Bob,Charlie|Dave
+2025-06-02,Alice|Charlie,Bob|Dave
+```
+
+```bash
+loopr check matches.csv --as-of 2025-06-02 --show-groups
+loopr check matches.csv --show-groups
+```
+
+The first command stops before June 2. All four players are connected,
+but the only result gives Alice and Bob identical credit. The same goes
+for Charlie and Dave. The report begins with `usable_with_caution`.
+
+```text
+Individual ranking suitability
+  Players                            4
+  Matches                            1
+  Connected players         4 (100.0%)
+  Unique lineups                     2
+  Median teammates                   1
+  Inseparable players                4
+  Inseparable groups                 2
+  Excluded players                   0
+
+Inseparable groups
+  'Alice', 'Bob'
+  'Charlie', 'Dave'
+```
+
+The second command includes the rematch. Alice and Bob faced each other,
+as did Charlie and Dave. The report now finds four distinct lineups and
+zero inseparable players. One game apart resolves the identical histories.
+You still need more evidence to make a close selection confidently.
+
+The check uses the players recorded on each side. A missing side falls
+back to its registered roster, which can hide substitutions. Check
+appearance coverage before interpreting a warning. [Report fields](reference.md#individual-ranking-suitability)
+
 ## Try the checks on a small league
 
 The [quickstart](getting-started.md#rank-a-tournament) follows Ada (ID 1) and Fern (ID 6).
@@ -42,6 +87,11 @@ repository version installed, run this example in Python.
 >>> report = assess_dataset_fit(matches, participants, appearances)
 >>> report.metrics["entity_graph_component_count"]
 1
+>>> report.metrics["unique_lineup_count"], report.inseparable_groups
+(45, ())
+>>> first = assess_dataset_fit(matches, participants, appearances, as_of=1700000001)
+>>> first.inseparable_groups
+((1, 9, 13, 17), (2, 5, 14, 18))
 >>> engine = LOOPREngine(now_ts=matches["completed_at"].max())
 >>> rankings = engine.rank_entities(matches, participants, appearances=appearances)
 >>> pair = engine.lineup_pair_support(1, 6)

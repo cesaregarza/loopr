@@ -68,6 +68,12 @@ loopr check matches.csv
 loopr rank matches.csv --output rankings.csv
 ```
 
+`loopr check` reports how many players are connected, how many lineups
+played and which teammates the results cannot distinguish. Add
+[`--show-groups`](docs/when-to-use-loopr.md#find-inseparable-teammates)
+to list those players. Try removing the last two games above. All four
+players remain connected, but the results can only separate the two teams.
+
 The short format treats all games as one competition. For separate tournament
 weights or a rotating bench, [use event rosters and appearances](docs/getting-started.md#rank-a-tournament).
 [Build a historical leaderboard](docs/recipes.md#rebuild-a-past-leaderboard)
