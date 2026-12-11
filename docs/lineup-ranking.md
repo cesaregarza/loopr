@@ -16,6 +16,24 @@ For one-on-one games, $X^\top W X$ is the weighted comparison-graph Laplacian. F
 
 The reported score is the player's coefficient after inactivity decay. A score of zero is neutral. With `apply_log_transform=False`, the output is its exponential. Roster coefficients absorb repeatable team effects and stay internal. Two players with identical participation histories have identical fitted coefficients. Individual ordering within that pair requires games in which their participation differs.
 
+## How much evidence separates two players?
+
+After either public ranking method, use the same engine to inspect a pair in its fitted history.
+
+```python
+from loopr import LOOPREngine
+
+engine = LOOPREngine(now_ts=cutoff)
+rankings = engine.rank_entities(matches, participants, appearances=appearances)
+pair = engine.lineup_pair_support(player_a, player_b)
+print(pair.games_a, pair.games_b, pair.distinguishing_games)
+print(pair.same_component, pair.remaining_variance_fraction)
+```
+
+The counts use positive-weight games and the signed player coefficients in the lineup model. A game distinguishes the pair when these coefficients differ. Two teammates who always play together can have hundreds of games apiece and zero distinguishing games. Their remaining variance fraction is 1.0. Lower fractions indicate more evidence for their skill difference under the model. A fraction of 0.5 means that half of the original variance remains. The probability of getting the ordering right requires separate calibration. For separate positive-weight components the fraction is `None`, because their relative level has no observed link.
+
+The calculation uses the most recent fit's resolved appearances, tournament weights, time weights and component policy. It measures the player-coefficient contrast before inactivity decay, with the unit ridge penalty and recurring full-squad coefficients. This measures lineup evidence even when the displayed scores come from PageRank. For the signed design $X$, match weights $W$ and player contrast $c=e_a-e_b$, the fraction is $c^T(I+X^TWX/4)^{-1}c/(c^Tc)$. The first query prepares sparse columns and component labels. Further queries share that preparation and each supported contrast uses at most one sparse solve.
+
 ## Reserved simulations
 
 Each of 12 reserved schedules (seeds 2901–2912) had 960 four-on-four games over 120 days. Latent player skills were fixed. Forty-eight players were available through day 59, and 16 made their debuts from day 60. Six ten-day evaluation windows covered days 60–119. Each fit used games strictly before the window. Spearman correlation and teammate pair ordering were scored against the simulator's hidden player skills. Tied pair predictions received half credit.

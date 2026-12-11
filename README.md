@@ -154,6 +154,8 @@ weighted comparison between the actual lineups. Recurring squads get a separate
 coefficient so their shared performance can be distinguished from individual
 strength. The output contains `player_rank`, `entity_id`, `score` and `exposure`.
 
+Use `engine.lineup_pair_support(player_a, player_b)` after either ranking method to see how much the recorded lineups distinguish the two players. [Reading an individual comparison](docs/lineup-ranking.md#how-much-evidence-separates-two-players)
+
 The default method is `pagerank`. Its match-impact diagnostics and optional
 `teammate_log_score` apply to PageRank scores. Both methods support the existing
 appearance overrides, time weighting and connected-component policies. On reserved

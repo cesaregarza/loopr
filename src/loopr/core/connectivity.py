@@ -73,15 +73,23 @@ def analyze_match_connectivity(matches: pl.DataFrame) -> ConnectivityReport:
     if metrics.is_empty():
         return _component_report(metrics, csr_matrix((0, 0), dtype=bool))
     ids = metrics["id"].to_numpy()
+    return _component_report(metrics, match_adjacency(matches, ids))
+
+
+def match_adjacency(matches: pl.DataFrame, ids: np.ndarray) -> csr_matrix:
+    """Build one sparse star per match on the supplied sorted entity IDs."""
+    if matches.is_empty():
+        return csr_matrix((len(ids), len(ids)), dtype=bool)
     # Both nonempty sides belong to one component. A star on those players
     # has exactly the same connected components as the original bipartite game.
     anchors = np.searchsorted(ids, matches["winners"].list.first().to_numpy())
     players = matches.select(pl.concat_list("winners", "losers").alias("players"))["players"]
     members = np.searchsorted(ids, players.explode().to_numpy())
     endpoints = np.repeat(anchors, players.list.len().to_numpy())
-    graph = csr_matrix((np.ones(members.size, dtype=bool), (endpoints, members)),
-                       shape=(len(ids), len(ids)))
-    return _component_report(metrics, graph)
+    return csr_matrix(
+        (np.ones(members.size, dtype=bool), (endpoints, members)),
+        shape=(len(ids), len(ids)),
+    )
 
 
 def _component_report(entity_metrics: pl.DataFrame, adjacency: csr_matrix) -> ConnectivityReport:

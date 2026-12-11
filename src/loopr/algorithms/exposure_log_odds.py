@@ -36,10 +36,11 @@ from loopr.core.preparation import (
     prepare_weighted_matches,
     resolve_match_participants,
 )
-from loopr.core.results import RankResult
+from loopr.core.results import LineupPairSupport, RankResult
 from loopr.schema import prepare_rank_inputs
 
 if TYPE_CHECKING:
+    from loopr.algorithms._lineup_support import LineupSupportDesign
     from loopr.analysis.loo_analyzer import LOOAnalyzer
 
 
@@ -84,6 +85,7 @@ class ExposureLogOddsEngine:
 
         self.last_result: RankResult | None = None
         self._last_rho: np.ndarray | None = None
+        self._lineup_support: LineupSupportDesign | None = None
         self._loo_analyzer: LOOAnalyzer | None = None
         self._loo_matches_df: pl.DataFrame | None = None
         self._loo_players_df: pl.DataFrame | None = None
@@ -96,6 +98,7 @@ class ExposureLogOddsEngine:
     ) -> None:
         """Invalidate diagnostics when a new ranking (including an empty one) is ready."""
         self._converted_matches_df = matches
+        self._lineup_support = None
         self._last_rho = rho
         self._loo_analyzer = None
         self._loo_matches_df = None
@@ -307,7 +310,7 @@ class ExposureLogOddsEngine:
             self.last_result = state
             self.last_stage_timings = stage_timings
             self.tournament_influence = tournament_influence
-            self._replace_loo_inputs()
+            self._replace_loo_inputs(mdf)
             return result
 
         graph_inputs = prepare_graph_inputs(mdf, active_entities=filtered_active_entities)
@@ -516,6 +519,25 @@ class ExposureLogOddsEngine:
                 )
             return result
         return result.rename({"id": "entity_id"})
+
+    def lineup_pair_support(self, entity_a: int, entity_b: int) -> LineupPairSupport:
+        """Measure evidence for a pair's lineup coefficient difference in the last fit.
+
+        Uses the resolved games, weights and component policy of either ranking method.
+        The fraction measures remaining unit-prior variance before inactivity decay.
+        Separate positive-weight components have no estimate of their relative level.
+        """
+        if self.last_result is None or self._converted_matches_df is None:
+            raise ValueError("Call rank_entities() on a nonempty history first.")
+        if entity_a == entity_b:
+            raise ValueError("Choose two distinct entity IDs.")
+        if self._lineup_support is None:
+            from loopr.algorithms._lineup_support import LineupSupportDesign
+
+            self._lineup_support = LineupSupportDesign(
+                self._converted_matches_df, self.last_result.ids
+            )
+        return self._lineup_support.compare(entity_a, entity_b)
 
     def prepare_loo_analyzer(
         self,

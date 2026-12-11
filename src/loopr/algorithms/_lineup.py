@@ -47,10 +47,7 @@ def solve_lineup_ridge(design: csr_matrix, weights: np.ndarray) -> np.ndarray:
     For one-on-one games X.T W X is the weighted comparison graph Laplacian.
     LSMR works with X directly and avoids forming a dense player-by-player matrix.
     """
-    if not np.isfinite(weights).all() or np.any(weights < 0):
-        raise ValueError("Lineup ranking requires finite, nonnegative match weights.")
-    root = np.sqrt(weights)
-    weighted = design.multiply((0.5 * root)[:, None]).tocsr()
+    weighted, root = weighted_lineup_system(design, weights)
     result = lsmr(
         weighted,
         root,
@@ -62,6 +59,15 @@ def solve_lineup_ridge(design: csr_matrix, weights: np.ndarray) -> np.ndarray:
     if result[1] not in (0, 1, 2, 4, 5):
         raise RuntimeError(f"Lineup fit failed to converge (LSMR status {result[1]}).")
     return result[0]
+
+
+def weighted_lineup_system(
+    design: csr_matrix, weights: np.ndarray
+) -> tuple[csr_matrix, np.ndarray]:
+    if not np.isfinite(weights).all() or np.any(weights < 0):
+        raise ValueError("Lineup ranking requires finite, nonnegative match weights.")
+    root = np.sqrt(weights)
+    return design.multiply((0.5 * root)[:, None]).tocsr(), root
 
 
 def _with_recurring_lineups(design: csr_matrix, matches: pl.DataFrame) -> csr_matrix:
@@ -90,6 +96,11 @@ def _with_recurring_lineups(design: csr_matrix, matches: pl.DataFrame) -> csr_ma
     return hstack((design, block), format="csr")
 
 
+def full_lineup_design(matches: pl.DataFrame, ids: list[int]) -> csr_matrix:
+    """Build the signed player columns and recurring full-roster columns."""
+    return _with_recurring_lineups(lineup_design(matches, ids), matches)
+
+
 def rank_resolved_lineups(
     matches: pl.DataFrame,
     active_entities: list[int],
@@ -101,7 +112,7 @@ def rank_resolved_lineups(
     ids = merged_node_ids(matches, active_entities, aggregated_metrics=metrics)
     index = {entity_id: i for i, entity_id in enumerate(ids)}
     mapping = build_index_mapping(index)
-    design = _with_recurring_lineups(lineup_design(matches, ids), matches)
+    design = full_lineup_design(matches, ids)
     scores = solve_lineup_ridge(design, matches["weight"].to_numpy())[: len(ids)]
     if config.engine.score_decay_rate > 0:
         last_ts = last_activity_from_metrics(metrics, mapping, len(ids), now)
