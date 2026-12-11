@@ -17,8 +17,6 @@ from loopr.core import (
     UniformTeleport,
     VolumeInverseTeleport,
     WinsProportional,
-    compute_denominators,
-    normalize_edges,
     pagerank_from_adjacency,
 )
 from loopr.core.logging import get_logger
@@ -82,7 +80,6 @@ class TickTockEngine:
         initial_influence: dict[int, float] | None = None,
     ) -> pl.DataFrame:
         start_time = time.time()
-        matchups = None
 
         # Initial S
         if initial_influence:
@@ -90,6 +87,23 @@ class TickTockEngine:
         else:
             tids = matches["tournament_id"].unique().to_list()
             self.tournament_influence = {int(t): 1.0 for t in tids}
+
+        # Time decay and roster membership do not depend on tournament strength,
+        # so they are prepared once. A zero strength exponent leaves only the
+        # decay in each game's weight; every tick then applies its strengths.
+        decayed = prepare_weighted_matches(
+            matches,
+            self.tournament_influence,
+            self.clock.now,
+            self.config.decay.decay_rate,
+            0.0,
+            legacy_timestamp_fill_after_influence=True,
+        )
+        matchups = TournamentMatchups(decayed.matches, participants)
+        # Teleport depends on the fixed edge set, never on the weights.
+        teleport = self.teleport_strategy(
+            matchups.node_ids, matchups.edges, "loser_user_id"
+        )
 
         tick_history, tock_history = [], []
         converged = False
@@ -100,17 +114,7 @@ class TickTockEngine:
                 f"Tick-tock iteration {it + 1}/{self.config.max_ticks}"
             )
 
-            weighted = prepare_weighted_matches(
-                matches,
-                self.tournament_influence,
-                self.clock.now,
-                self.config.decay.decay_rate,
-                self.config.engine.beta,
-                legacy_timestamp_fill_after_influence=True,
-            )
-            if matchups is None:
-                matchups = TournamentMatchups(weighted.matches, participants)
-            tick_result = self._tick(matchups, weighted.matches)
+            tick_result = self._tick(matchups, teleport, self.tournament_influence)
             if tick_result["pagerank"].size == 0:
                 self.logger.warning("No PageRank computed; breaking.")
                 break
@@ -118,13 +122,10 @@ class TickTockEngine:
             tick_history.append(tick_result["pagerank"])
 
             # Legacy-compatible influence computation (id-keyed with prior)
-            scores_by_id = dict(
-                zip(tick_result["node_ids"], tick_result["pagerank"])
-            )
             global_prior = float(np.quantile(tick_result["pagerank"], 0.05))
             new_infl = self._compute_tournament_influence_compat(
-                scores_by_id,
-                matchups.participants,
+                tick_result["pagerank"],
+                matchups.participant_index,
                 method=self.config.influence_method,
                 global_prior=global_prior,
             )
@@ -170,7 +171,7 @@ class TickTockEngine:
             retrospective_strength=None,
             tick_history=tick_history,
             tock_history=tock_history,
-            denominators=tick_result.get("denominators"),
+            denominators=self._denominator_frame(matchups, tick_result),
         )
 
         out = pl.DataFrame(
@@ -204,34 +205,36 @@ class TickTockEngine:
     def _tick(
         self,
         matchups: TournamentMatchups,
-        weighted_games: pl.DataFrame,
+        teleport: np.ndarray,
+        tournament_influence: dict[int, float],
     ) -> dict:
-        edges = matchups.weighted_edges(weighted_games)
-        if edges.is_empty():
+        node_ids = matchups.node_ids
+        rows, cols = matchups.edge_rows, matchups.edge_cols
+        if rows.size == 0:
             return {
                 "pagerank": np.array([]),
                 "node_ids": [],
                 "node_to_idx": {},
-                "edges": edges,
-                "denominators": None,
+                "loss_weights": None,
             }
 
-        node_ids = matchups.node_ids
-        node_to_idx = matchups.node_to_idx
+        # Edge weight under the current strengths: summed decay times S**beta.
+        strength = np.array(
+            [tournament_influence.get(int(t), 1.0) for t in matchups.tournament_ids],
+            dtype=float,
+        )
+        weights = matchups.edge_weights(strength**self.config.engine.beta)
 
         # Denominators + normalization (legacy smoothing semantics)
-        denoms = compute_denominators(
-            edges,
-            self.smoothing_strategy,
-            loser_column="loser_user_id",
-            winner_column="winner_user_id",
-        )
-        edges = normalize_edges(edges, denoms, loser_column="loser_user_id")
+        size = len(node_ids)
+        loss_weights = np.bincount(rows, weights=weights, minlength=size)
+        win_weights = np.bincount(cols, weights=weights, minlength=size)
+        denom = self.smoothing_strategy.denom(loss_weights, win_weights)
+        edge_denom = denom[rows]
+        normalized = np.zeros(weights.size, dtype=np.float64)
+        np.divide(weights, edge_denom, out=normalized, where=edge_denom != 0.0)
 
-        adjacency = matchups.adjacency(edges["normalized_weight"].to_numpy())
-
-        # Teleport
-        v = self.teleport_strategy(node_ids, edges, "loser_user_id")
+        adjacency = matchups.adjacency(normalized)
 
         # Row-oriented PageRank uses the existing dangling-node policy.
         pr_cfg = PageRankConfig(
@@ -241,34 +244,55 @@ class TickTockEngine:
             orientation="row",
             redistribute_dangling=True,
         )
-        r = pagerank_from_adjacency(adjacency, v, pr_cfg)
+        r = pagerank_from_adjacency(adjacency, teleport, pr_cfg)
 
         return {
             "pagerank": r,
             "node_ids": node_ids,
-            "node_to_idx": node_to_idx,
-            "edges": edges,
-            "denominators": denoms,
+            "node_to_idx": matchups.node_to_idx,
+            "loss_weights": loss_weights,
+            "win_weights": win_weights,
+            "denom": denom,
         }
+
+    @staticmethod
+    def _denominator_frame(
+        matchups: TournamentMatchups, tick_result: dict
+    ) -> pl.DataFrame | None:
+        """Final-tick denominators for the players who have outgoing edges."""
+        loss_weights = tick_result.get("loss_weights")
+        if loss_weights is None:
+            return None
+        losers = np.unique(matchups.edge_rows)
+        denom = tick_result["denom"][losers]
+        return pl.DataFrame(
+            {
+                "loser_user_id": np.asarray(matchups.node_ids)[losers].tolist(),
+                "loss_weights": loss_weights[losers],
+                "win_weights": tick_result["win_weights"][losers],
+                "denom": denom,
+                "lambda": denom - loss_weights[losers],
+            }
+        )
 
     # ------------------------------------------------------ legacy-compatible tock
     def _compute_tournament_influence_compat(
         self,
-        scores_by_id: dict,
-        participants: dict[int, list],
+        scores: np.ndarray,
+        participant_index: dict[int, np.ndarray],
         *,
         method: str,
         global_prior: float,
     ) -> dict[int, float]:
         """Mirror legacy _compute_tournament_influence aggregation."""
         out: dict[int, float] = {}
-        for tid, ids in participants.items():
-            vals = [float(scores_by_id.get(pid, global_prior)) for pid in ids]
-            if not vals:
+        for tid, index in participant_index.items():
+            if index.size == 0:
                 # if empty, treat as single prior to avoid NaN and keep tournament alive
-                vals = [global_prior]
-
-            arr = np.asarray(vals, dtype=float)
+                arr = np.array([global_prior], dtype=float)
+            else:
+                # A participant without an edge has no score and counts at the prior.
+                arr = np.where(index < 0, global_prior, scores[index])
 
             if method == "mean" or method == "arithmetic":
                 S_raw = float(arr.mean())
