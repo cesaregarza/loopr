@@ -5,6 +5,7 @@ from scipy.sparse import csc_matrix
 
 from loopr import ExposureLogOddsConfig, LOOPREngine
 from loopr.analysis._adaptive_loo import _residual_certificate, adaptive_pagerank
+from loopr.analysis.loo_analyzer import _without_dangling_fill
 from loopr.core import PageRankConfig
 from loopr.example_data import build_quickstart_frames
 
@@ -69,20 +70,19 @@ def test_deleted_transition_with_duplicate_triplets_and_dangling_columns(update_
     exact = np.linalg.solve(
         np.eye(4) - 0.85 * stochastic(updated, new_rho), 0.15 * new_rho
     )
+    filled = csc_matrix(baseline)
+    unfilled = _without_dangling_fill(filled, raw.sum(0))
+    assert unfilled.nnz == filled.nnz - 4
     for k in range(4):
-        rank, info = adaptive_pagerank(
-            csc_matrix(baseline),
-            original,
-            new_rho,
-            0.85,
-            raw.sum(0),
-            rows,
-            cols,
-            weights,
-            (k, 0.02, 1.0),
-            8,
-            1e-12,
+        args = (original, new_rho, 0.85, raw.sum(0), rows, cols, weights)
+        rank, info = adaptive_pagerank(filled, *args, (k, 0.02, 1.0), 8, 1e-12)
+        # The fill of an already-dangling column is multiplied by zero, so
+        # leaving it out must not change a single bit.
+        lean_rank, lean_info = adaptive_pagerank(
+            unfilled, *args, (k, 0.02, 1.0), 8, 1e-12
         )
+        assert np.array_equal(rank, lean_rank)
+        assert info == lean_info
         assert np.linalg.norm(rank - exact, 1) <= info["rank_l1_bound"] + 1e-13
         diff = abs(
             np.log((rank[k] + 0.02 * new_rho[k]) / (exact[k] + 0.02 * new_rho[k]))
@@ -144,6 +144,62 @@ def test_adaptive_after_last_appearance_uses_stationary_inflow():
     b = engine.analyze_match_impact(1, 4)
     assert a["new"] == b["new"]
     assert a["internals"]["win_steps"] == a["internals"]["loss_steps"] == 0
+
+
+def test_adaptive_queries_match_the_filled_transition_exactly():
+    # Player 4 never loses and player 3 never wins, so each graph has a column
+    # that is dangling before any removal. Removing match 3 empties another.
+    matches = pl.DataFrame(
+        {
+            "event_id": [1, 1, 1, 1, 1],
+            "match_id": [1, 2, 3, 4, 5],
+            "winner_id": [4, 1, 2, 1, 2],
+            "loser_id": [2, 2, 1, 3, 3],
+        }
+    )
+    participants = pl.DataFrame(
+        {"event_id": [1] * 4, "group_id": [1, 2, 3, 4], "entity_id": [1, 2, 3, 4]}
+    )
+    engine = LOOPREngine(now_ts=1_700_000_000)
+    engine.rank_entities(matches, participants)
+    engine.prepare_loo_analyzer(defer_solvers=True)
+    analyzer = engine.get_loo_analyzer()
+
+    lean = analyzer._adaptive_matrices
+    for matrix, filled, totals in zip(
+        lean, (analyzer.A_win, analyzer.A_loss), (analyzer.T_win, analyzer.T_loss)
+    ):
+        assert (totals == 0).any() and (totals > 0).any()
+        expected = filled.toarray()
+        expected[:, totals == 0] = 0.0
+        assert np.array_equal(matrix.toarray(), expected)
+        assert matrix.nnz < filled.nnz
+
+    def query_all() -> list[dict]:
+        return [
+            engine.analyze_match_impact(
+                match, entity, include_teleport=teleport, score_tolerance=tolerance
+            )
+            for match in range(1, 6)
+            for entity in range(1, 5)
+            for teleport in (True, False)
+            for tolerance in (1e-2, 1e-6)
+        ]
+
+    lean_results = query_all()
+    # Swap in the filled transitions that adaptive queries used to multiply.
+    analyzer.__dict__["_adaptive_matrices"] = (
+        analyzer.A_win.tocsr(),
+        analyzer.A_loss.tocsr(),
+    )
+    assert query_all() == lean_results
+    iterated = [
+        result["internals"]
+        for result in lean_results
+        if not (result["internals"]["win_exact"] or result["internals"]["loss_exact"])
+    ]
+    assert any(info["win_steps"] and info["loss_steps"] for info in iterated)
+    assert any(info["k_win_columns"] for info in iterated)
 
 
 @pytest.mark.parametrize("invalid", [0.0, -1.0, np.nan, np.inf])

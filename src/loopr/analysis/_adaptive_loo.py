@@ -53,7 +53,11 @@ def adaptive_pagerank(
     max_steps: int,
     dangling_eps: float,
 ) -> tuple[np.ndarray, dict] | None:
-    """Return a certified rank estimate, or None to request the exact solver."""
+    """Return a certified rank estimate, or None to request the exact solver.
+
+    A column of ``graph`` whose total is zero is never read: its mass goes
+    through ``rho``. Callers may therefore leave such columns empty.
+    """
     if score_target is None or max_steps < 4 or not 0 <= alpha < 1:
         raise ValueError(
             "Adaptive updates require a score target, at least four steps and 0 <= alpha < 1"
