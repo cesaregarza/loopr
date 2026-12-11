@@ -16,6 +16,13 @@ Material site locally, run `python -m mkdocs serve`. All pages also work as
 Markdown in the repository. For GitHub Pages the static site is in `site/`
 after the build. Previewing or building the site does not deploy it.
 
+### GitHub Pages
+
+Pull requests build and check the documentation. Deployment is manual.
+Once the repository uses GitHub Actions as its Pages source, a maintainer
+can run the Documentation workflow from `main` to publish an approved site.
+A push, merge or pull request never triggers this deployment.
+
 ## Check the distributions
 
 ```bash

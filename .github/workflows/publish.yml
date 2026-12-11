@@ -41,8 +41,14 @@ jobs:
       - name: Install packaging checks
         run: python -m pip install --upgrade pip twine
 
-      - name: Validate package metadata
-        run: python -m twine check dist/*
+      - name: Stage and validate only Python distributions
+        run: |
+          # Buildx can export provenance.json alongside the distributions.
+          mkdir packages
+          cp dist/*.whl dist/*.tar.gz packages/
+          python -m twine check --strict packages/*.whl packages/*.tar.gz
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: packages/
