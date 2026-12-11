@@ -6,7 +6,7 @@ It is not intended to define a stable internal API contract. It explains the
 current implementation shape well enough to reason about behavior, debug
 results, or extend the library.
 
-For the public-facing starting point, use [README.md](../README.md). For the
+For the public-facing starting point, use [Getting started](getting-started.md). For the
 advanced docs index, use [README.md](README.md).
 
 ## Big Picture

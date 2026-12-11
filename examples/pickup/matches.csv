@@ -1,0 +1,4 @@
+date,winners,losers
+2025-06-01,Alice|Bob,Charlie|Dave
+2025-06-01,Alice|Charlie,Bob|Dave
+2025-06-01,Alice|Dave,Bob|Charlie

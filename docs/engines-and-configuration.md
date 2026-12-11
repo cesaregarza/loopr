@@ -3,7 +3,7 @@
 This page compares the exported engines and collects the main configuration
 knobs in one place.
 
-For the fast-start overview, see [README.md](../README.md).
+For the fast-start overview, see [Getting started](getting-started.md).
 For the recommended starting setup, see
 [defaults-and-recipes.md](defaults-and-recipes.md).
 

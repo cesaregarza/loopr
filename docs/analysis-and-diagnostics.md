@@ -110,8 +110,8 @@ ranking run.
 
 A synthetic benchmark script is included at:
 
-- [`benchmarks/benchmark_rank_entities.py`](../benchmarks/benchmark_rank_entities.py)
-- [`benchmarks/benchmark_loo.py`](../benchmarks/benchmark_loo.py)
+- [`benchmarks/benchmark_rank_entities.py`](https://github.com/cesaregarza/loopr/blob/main/benchmarks/benchmark_rank_entities.py)
+- [`benchmarks/benchmark_loo.py`](https://github.com/cesaregarza/loopr/blob/main/benchmarks/benchmark_loo.py)
 
 Example:
 

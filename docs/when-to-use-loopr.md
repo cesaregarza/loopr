@@ -5,8 +5,8 @@ Your weekly cup crowns a team champion, but your end-of-season event has
 different squad every week? LOOPR follows their player IDs across lineups
 and ranks them using their teams' results.
 
-Start with the default PageRank method in `rank_entities(...)`. Rebuild the
-leaderboard after each event and serve the saved rankings between events.
+Start with PageRank. Each update recomputes the entire supplied history.
+Rebuild the leaderboard after each event and serve the saved rankings between events.
 If a casual cup uses different rules, decide whether its results belong on
 the same leaderboard before fitting.
 
@@ -28,7 +28,7 @@ games to tell them apart. Comparing the first player with the third gave
 
 ## Try the checks on a small league
 
-The [quickstart](../README.md#quick-start) follows Ada (ID 1) and Fern (ID 6).
+The [quickstart](getting-started.md#rank-a-tournament) follows Ada (ID 1) and Fern (ID 6).
 They play together in match 3 and on opposite sides in match 8. With the
 repository version installed, run this example in Python.
 
@@ -89,7 +89,7 @@ ratings change. Their individual ratings carried information about later
 results even after they joined different teams. These matches use registered
 rosters as a proxy for who played, so substitutions can affect the result.
 
-<details>
+<details markdown="1">
 <summary>How to repeat the former-teammate test</summary>
 
 Use `tournaments.parquet`, `players.parquet` and `resolved_matches.parquet`
@@ -102,7 +102,7 @@ sample. Choose criteria for your own league before inspecting its results.
    after the tournament start. At each UTC month boundary, train on events
    whose last recorded series predates the boundary. Evaluate events that
    start and finish within the month.
-2. Fit each method with the [180-day recipe](../benchmarks/ranking_support.py)
+2. Fit each method with the [180-day recipe](https://github.com/cesaregarza/loopr/blob/main/benchmarks/ranking_support.py)
    and `component_policy="allow"`. Set `now_ts` to the boundary after
    filtering the input. Fit one [Bradley–Terry slope](bt-matchup-forecasts.md)
    per method on 3,926 January–March 2025 series by minimizing mean log
@@ -140,12 +140,20 @@ had too few candidates for a comparable check.
 
 ## Leaderboards, live ratings, and forecasts
 
+A rebuild can be much more expensive than a single incremental update.
+It also lets later wins change the strength attributed to earlier opponents.
+[Try a six-game example](recipes.md#why-an-idle-players-score-can-change)
+where an idle player's score moves in either direction. The fast routines
+for measuring one match's impact apply to an existing fit. They do not
+turn the leaderboard into an online rating system.
+
 - **Season standings.** Start with PageRank. If squads recur and their
   members also play apart, compare `method="lineup"`. It fits a separate
   effect for each recurring lineup. [Whole-lineup ranking](lineup-ranking.md)
 - **Live matchmaking.** Time a full rebuild on your match history. An
   online model such as OpenSkill can update just the players in the latest
-  match. [Runtime benchmark](../benchmarks/benchmark_rank_entities.py)
+  match. Elo is a simpler option for intact teams or head-to-head games.
+  [Runtime benchmark](https://github.com/cesaregarza/loopr/blob/main/benchmarks/benchmark_rank_entities.py)
 - **Match forecasts.** Compare forecasts against your current method on the
   same later matches using the expected lineups. Evaluate log loss or Brier
   score. For an individual leaderboard, use a target such as independent

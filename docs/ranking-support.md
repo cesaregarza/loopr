@@ -1,7 +1,7 @@
 # Where an individual ranking holds up
 
 A player can be in the largest connected component yet owe their entire rating
-to one tournament. Run the [ranking support diagnostic](../benchmarks/ranking_support.py)
+to one tournament. Run the [ranking support diagnostic](https://github.com/cesaregarza/loopr/blob/main/benchmarks/ranking_support.py)
 to see how much of an individual leaderboard can be reproduced from different
 events. It also measures agreement with individual labels when you have them.
 

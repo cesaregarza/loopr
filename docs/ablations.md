@@ -6,7 +6,7 @@ The point of an ablation is not to produce a giant table for its own sake. It
 is to isolate which ingredients actually matter for ranking quality, stability,
 or runtime.
 
-For the public-facing docs, start in [README.md](../README.md). For the docs
+For the public-facing docs, start in [Getting started](getting-started.md). For the docs
 index, see [README.md](README.md).
 
 ## What An Ablation Should Answer

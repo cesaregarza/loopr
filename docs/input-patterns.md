@@ -3,8 +3,8 @@
 This page expands on the neutral input shape used by the public
 `rank_entities(...)` flow and the schema-prep utilities around it.
 
-For the high-level overview, start in the repository
-[README.md](../README.md).
+For the high-level overview, see
+[Getting started](getting-started.md).
 
 ## Public Ranking Path
 

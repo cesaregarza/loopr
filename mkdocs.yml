@@ -1,0 +1,53 @@
+site_name: LOOPR
+site_description: Individual player rankings from team results across changing rosters
+repo_url: https://github.com/cesaregarza/loopr
+repo_name: cesaregarza/loopr
+edit_uri: edit/main/docs/
+theme:
+  name: material
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+  palette:
+    primary: teal
+    accent: deep orange
+plugins:
+  - search
+markdown_extensions:
+  - tables
+  - md_in_html
+  - pymdownx.superfences
+  - pymdownx.highlight
+validation:
+  links:
+    anchors: warn
+nav:
+  - Home: README.md
+  - Getting started:
+      - Install and rank a tournament: getting-started.md
+      - Is LOOPR right for my league?: when-to-use-loopr.md
+      - Prepare event tables: input-patterns.md
+  - Running a league:
+      - Pickups, weekly standings and player questions: recipes.md
+      - Where does the ranking hold up?: ranking-support.md
+      - Inspect match impact: analysis-and-diagnostics.md
+      - Choose settings: defaults-and-recipes.md
+  - Evidence:
+      - Community comparisons: case-studies/README.md
+      - Splatoon and Sendou Plus: case-studies/sendou-plus.md
+      - Rocket League: case-studies/rocket-league.md
+      - Simulations and lineup rankings: lineup-ranking.md
+      - Forecasts and calibration: bt-matchup-forecasts.md
+      - Benchmarks: validation-and-benchmarks.md
+  - Technical reference:
+      - Python and CLI: reference.md
+      - How LOOPR works: how-loopr-works.md
+      - Equations: mathematical-machinery.md
+      - Engines and configuration: engines-and-configuration.md
+      - Evaluation guide: validation-harness.md
+      - Model comparisons: ablations.md
+      - Rookie forecast protocol: bt-rookie-protocol.md
+      - Lineup forecast protocol: lineup-forecast-protocol.md
+      - Development: development.md
+      - Changes in 0.1.0: changes.md

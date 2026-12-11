@@ -5,7 +5,7 @@ This page is the evidence-oriented overview for `loopr`.
 The goal is not just to explain how to run the library, but how to separate
 implementation confidence, runtime cost, and real-world model usefulness.
 
-For the public entrypoint, start in [README.md](../README.md). For the advanced
+For the public entrypoint, start in [Getting started](getting-started.md). For the advanced
 docs index, see [README.md](README.md).
 
 ## What This Page Is For
@@ -26,7 +26,7 @@ Today, the repository directly ships:
 
 - a broad automated test suite for correctness and regressions
 - a synthetic throughput benchmark in
-  [`benchmarks/benchmark_rank_entities.py`](../benchmarks/benchmark_rank_entities.py)
+  [`benchmarks/benchmark_rank_entities.py`](https://github.com/cesaregarza/loopr/blob/main/benchmarks/benchmark_rank_entities.py)
 - runtime diagnostics exposed through `LOOPREngine.last_stage_timings`
 - exact leave-one-match-out tooling for local explanation and sensitivity checks
 
