@@ -7,9 +7,13 @@ using low-rank PageRank updates via Sherman-Morrison-Woodbury formula.
 from __future__ import annotations
 
 import logging
+import operator
 from collections import defaultdict
+from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
+from functools import cached_property
+from threading import Lock
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -20,7 +24,10 @@ import polars as pl
 import scipy.sparse as sp
 import scipy.sparse.linalg as spla
 
+from loopr.core.constants import TELEPORT_EPSILON
+
 from . import _loo_numba
+from ._adaptive_loo import adaptive_pagerank
 
 logger = logging.getLogger(__name__)
 
@@ -114,17 +121,32 @@ class LinearSolveBackend:
     """
 
     def __init__(
-        self, adjacency_csc: sp.csc_matrix, alpha: float, method: str = "splu"
+        self, adjacency_csc: sp.csc_matrix, alpha: float, method: str = "splu",
+        *, defer: bool = False,
     ):
+        if method not in ("splu", "gmres"):
+            raise ValueError(f"Unknown method {method}")
         self.num_nodes = adjacency_csc.shape[0]
-        system_matrix = (
-            sp.eye(self.num_nodes, format="csc") - alpha * adjacency_csc
-        )
+        self._matrix = adjacency_csc
+        self._alpha = alpha
+        self._method = method
+        self._solve = None
+        self._prepare_lock = Lock()
+        if not defer:
+            self.prepare()
 
-        if method == "splu":
-            self._lu = spla.splu(system_matrix)
-            self._solve = lambda rhs: self._lu.solve(rhs)
-        elif method == "gmres":
+    def prepare(self) -> None:
+        """Factorize once, including when concurrent queries need an exact fallback."""
+        if self._solve is None:
+            with self._prepare_lock:
+                if self._solve is None:
+                    self._solve = self._factorize()
+
+    def _factorize(self):
+        system_matrix = sp.eye(self.num_nodes, format="csc") - self._alpha * self._matrix
+        if self._method == "splu":
+            return spla.splu(system_matrix).solve
+        else:
             ilu = spla.spilu(system_matrix, drop_tol=1e-4, fill_factor=10)
             preconditioner = spla.LinearOperator(
                 system_matrix.shape, matvec=lambda x: ilu.solve(x)
@@ -150,12 +172,12 @@ class LinearSolveBackend:
                     solution[:, col_idx] = x
                 return solution
 
-            self._solve = _solve
-        else:
-            raise ValueError(f"Unknown method {method}")
+            return _solve
 
     def solve(self, rhs: np.ndarray) -> np.ndarray:
         """Return X solving (I - alpha A) X = rhs. Accepts (n,) or (n,k)."""
+        if self._solve is None:
+            self.prepare()
         return self._solve(rhs)
 
 
@@ -184,6 +206,20 @@ def _normalize_and_fill_dangling(adjacency_csr, teleport_vector):
         )
         adjacency = adjacency + dangling_matrix
     return adjacency, col_sums
+
+
+def _without_dangling_fill(
+    filled_csc: sp.csc_matrix, col_sums: np.ndarray
+) -> sp.csr_matrix:
+    """Return the transition with its teleport-filled dangling columns left empty."""
+    counts = np.diff(filled_csc.indptr)
+    kept = col_sums > 0
+    entries = np.repeat(kept, counts)
+    indptr = np.concatenate(([0], np.cumsum(np.where(kept, counts, 0))))
+    return sp.csc_matrix(
+        (filled_csc.data[entries], filled_csc.indices[entries], indptr),
+        shape=filled_csc.shape,
+    ).tocsr()
 
 
 def get_sparse_matrices(
@@ -332,9 +368,9 @@ def exposures_for_match(
         )
 
 
-def _compute_total_exposure_mass(matches_df: pl.DataFrame) -> float:
+def _compute_total_exposure_mass(matches_df: pl.DataFrame, n: int) -> float:
     """
-    Compute total exposure mass E = sum over matches of (share * num_participants).
+    Compute the normalization used by the fitted exposure teleport vector.
     """
     total = 0.0
     for row in matches_df.iter_rows(named=True):
@@ -346,7 +382,7 @@ def _compute_total_exposure_mass(matches_df: pl.DataFrame) -> float:
         if not isinstance(losers, list):
             losers = [losers] if losers is not None else []
         total += share * (len(winners) + len(losers))
-    return max(total, 1e-12)
+    return total + n * TELEPORT_EPSILON
 
 
 def delta_rho_for_match(
@@ -577,6 +613,8 @@ def loo_update_graph_exact(
     combine_rhs: bool = True,
     approx_steps: int = 3,
     check_conditioning: bool = False,
+    score_target: tuple[int, float, float] | None = None,
+    power_matrix: sp.csr_matrix | None = None,
 ) -> tuple[np.ndarray, Dict[str, Any]]:
     """
     LOO update for a single match on a single PageRank vector.
@@ -596,6 +634,20 @@ def loo_update_graph_exact(
     else:
         rho_new = rho
 
+    if solve_strategy == "adaptive":
+        result = adaptive_pagerank(
+            A_csc if power_matrix is None else power_matrix, s, rho_new, alpha,
+            T_col_raw, match_rows, match_cols, match_weights,
+            score_target, approx_steps, DANGLING_EPS,
+        )
+        if result is not None:
+            rank, info = result
+            return rank, {
+                **info, "rho_new": rho_new,
+                "teleport_applied": bool(np.any(rho_new != rho)),
+            }
+        solve_strategy = "exact"
+
     # Build per-column updates
     j_list, U = build_U_alpha_for_graph(
         A_csc,
@@ -609,17 +661,36 @@ def loo_update_graph_exact(
         n,
     )
     k = U.shape[1]
-    teleport_requested = delta_rho_vec is not None and np.any(delta_rho_vec)
+    # The same change in rho drives the restart term and every column that
+    # was already dangling. They share one resolvent right-hand side.
+    prior_change = rho_new - rho
+    teleport_applied = bool(np.any(prior_change))
+    if solve_strategy == "power":
+        if not (0 <= alpha < 1) or approx_steps < 1:
+            raise ValueError("Power updates require 0 <= alpha < 1 and at least one step")
+        dangling = T_col_raw == 0
+        prior_mass_changes = teleport_applied and dangling.any()
+        restart = (1.0 - alpha) * rho_new
+        updated = s
+        for _ in range(approx_steps):
+            previous = updated
+            # Apply the updated transition to one vector without constructing it.
+            updated = alpha * (A_csc @ previous) + U @ previous[j_list] + restart
+            if prior_mass_changes:
+                updated += (alpha * previous[dangling].sum()) * prior_change
 
-    if k == 0 and not teleport_requested:
-        return s.copy(), {"k": 0, "teleport_applied": False}
+        # A column-stochastic transition is a contraction after damping.
+        bound = alpha / (1.0 - alpha) * np.linalg.norm(updated - previous, 1)
+        return updated, {
+            "k": k,
+            "teleport_applied": teleport_applied,
+            "rho_new": rho_new,
+            "rank_l1_bound": float(bound),
+            "solve_strategy": solve_strategy,
+        }
 
-    v = None
-    teleport_applied = False
-    if teleport_requested:
-        v = (1.0 - alpha) * (rho_new - rho)
-        teleport_norm = (1.0 - alpha) * np.linalg.norm(delta_rho_vec, 1)
-        teleport_applied = teleport_norm >= 1e-12
+    if k == 0 and not teleport_applied:
+        return s.copy(), {"k": 0, "teleport_applied": False, "rho_new": rho}
 
     def _solve_rhs(rhs: np.ndarray) -> np.ndarray:
         if solve_strategy == "exact":
@@ -640,14 +711,14 @@ def loo_update_graph_exact(
     X = np.zeros((n, 0), dtype=float)
     y = None
     if combine_rhs and k > 0 and teleport_applied:
-        solved = _solve_rhs(np.column_stack([U, v.reshape(-1, 1)]))
+        solved = _solve_rhs(np.column_stack([U, prior_change[:, None]]))
         X = solved[:, :k]
         y = solved[:, k]
     else:
         if k > 0:
             X = _solve_rhs(U)
         if teleport_applied:
-            y = _solve_rhs(v.reshape(-1, 1))[:, 0]
+            y = _solve_rhs(prior_change[:, None])[:, 0]
 
     if k > 0:
         X_rows = X[j_list, :]
@@ -671,23 +742,19 @@ def loo_update_graph_exact(
     if teleport_applied and y is not None:
         if k > 0:
             gamma = np.linalg.solve(K, y[j_list])
-            s_new = s_star + y + X @ gamma
-        else:
-            s_new = s_star + y
-        return s_new, {
-            "k": k,
-            "teleport_applied": True,
-            "rho_new": rho_new,
-            "j_list": j_list,
-            "K": K,
-            "solve_strategy": solve_strategy,
-            "combine_rhs": combine_rhs,
-        }
+            y = y + X @ gamma
+        # s_new = s_star + y * ((1-alpha) + alpha * sum(s_new[dangling])).
+        # Solve that scalar equation without adding a column per dangling node.
+        dangling = T_col_raw == 0
+        restart = (1.0 - alpha + alpha * s_star[dangling].sum()) / (
+            1.0 - alpha * y[dangling].sum()
+        )
+        s_star = s_star + restart * y
 
     return s_star, {
         "k": k,
-        "teleport_applied": False,
-        "rho_new": rho_new if teleport_requested else rho,
+        "teleport_applied": teleport_applied,
+        "rho_new": rho_new,
         "j_list": j_list,
         "K": K,
         "solve_strategy": solve_strategy,
@@ -698,6 +765,20 @@ def loo_update_graph_exact(
 # -------------------------
 # Main LOO Analyzer Class
 # -------------------------
+
+
+def _isolated_inflow_factor(
+    rank: np.ndarray,
+    totals: np.ndarray,
+    removed_cols: np.ndarray,
+    removed_weights: np.ndarray,
+    alpha: float,
+) -> float:
+    """Compute the restart and dangling inflow per unit prior for an isolated row."""
+    remaining = totals.copy()
+    np.subtract.at(remaining, removed_cols, removed_weights)
+    dangling_after = remaining <= DANGLING_EPS * totals
+    return float(1.0 - alpha + alpha * rank[dangling_after].sum())
 
 
 class LOOAnalyzer:
@@ -740,7 +821,8 @@ class LOOAnalyzer:
             )
 
     def __init__(
-        self, engine, matches_df: pl.DataFrame, players_df: pl.DataFrame
+        self, engine, matches_df: pl.DataFrame, players_df: pl.DataFrame,
+        *, defer_solvers: bool = False,
     ):
         """
         Initialize LOO analyzer from engine state.
@@ -754,6 +836,7 @@ class LOOAnalyzer:
         self.alpha = float(engine.config.pagerank.alpha)
         self.rho = engine._last_rho.astype(float)
         self.lam = float(engine.last_result.lambda_used)
+        self._log_scores = engine.config.apply_log_transform
 
         # Node mapping
         self.node_ids = engine.last_result.ids
@@ -785,15 +868,14 @@ class LOOAnalyzer:
         self.players_df = players_df
 
         # Compute total exposure mass for teleport updates
-        self._total_exposure = _compute_total_exposure_mass(matches_df)
+        self._total_exposure = _compute_total_exposure_mass(matches_df, self.n)
 
-        # Pre-factorize linear solvers for massive speedup
-        logger.info("Pre-factorizing linear solvers...")
+        # Adaptive queries can finish without ever using these factorizations.
         self._win_solver = LinearSolveBackend(
-            self.A_win, self.alpha, method="splu"
+            self.A_win, self.alpha, method="splu", defer=defer_solvers
         )
         self._loss_solver = LinearSolveBackend(
-            self.A_loss, self.alpha, method="splu"
+            self.A_loss, self.alpha, method="splu", defer=defer_solvers
         )
 
         # Build match cache for fast triplet/teleport lookup
@@ -812,65 +894,91 @@ class LOOAnalyzer:
         dict[int, tuple[EntityMatchRef, ...]],
     ]:
         """Pre-compute compact per-match records and entity-to-match lookup."""
+        frame = self.matches_df
+
+        def values(*names: str, default: Any) -> list:
+            for name in names:
+                if name in frame.columns:
+                    return frame[name].to_list()
+            return [default] * frame.height
+
+        node_index = self.node_to_idx.get
         cache: dict[int, dict[int | None, CachedMatch | None]] = {}
         entity_match_index: dict[int, list[EntityMatchRef]] = defaultdict(list)
 
-        for row in self.matches_df.iter_rows(named=True):
-            mid = row["match_id"]
-            event_id = row.get("tournament_id")
+        for mid, event_id, winners, losers, weight, share in zip(
+            frame["match_id"].to_list(),
+            values("tournament_id", default=None),
+            values("winners", default=None),
+            values("losers", default=None),
+            values("weight", "w_m", default=0.0),
+            values("share", default=0.0),
+        ):
             by_event = cache.setdefault(mid, {})
             if event_id in by_event:
                 raise ValueError(
                     f"Duplicate match_id {mid} in event_id {event_id}; "
                     "leave-one-out analysis requires a unique match within each event"
                 )
-            winners = row.get("winners", []) or []
-            losers = row.get("losers", []) or []
+            winners = winners or []
+            losers = losers or []
             if not isinstance(winners, list):
-                winners = [winners] if winners is not None else []
+                winners = [winners]
             if not isinstance(losers, list):
-                losers = [losers] if losers is not None else []
-            weight = float(row.get("weight", row.get("w_m", 0.0)))
-            share = float(row.get("share", 0.0))
+                losers = [losers]
+            weight = float(weight)
+            share = float(share)
 
-            w_idx = [
-                self.node_to_idx[p] for p in winners if p in self.node_to_idx
-            ]
-            l_idx = [
-                self.node_to_idx[p] for p in losers if p in self.node_to_idx
-            ]
-            if not w_idx or not l_idx:
+            # Rated players only, each ID beside its node index.
+            won = [(p, i) for p in winners if (i := node_index(p)) is not None]
+            lost = [(p, i) for p in losers if (i := node_index(p)) is not None]
+            if not won or not lost:
                 by_event[event_id] = None
                 continue
 
-            participant_indices = np.array(w_idx + l_idx, dtype=np.int32)
-            pair_weight = weight / (len(w_idx) * len(l_idx))
+            # One array per match: the winner and loser indices are views of it.
+            participant_indices = np.array(
+                [i for _, i in won] + [i for _, i in lost], dtype=np.int32
+            )
             sigma = share / self._total_exposure if self._total_exposure > 0 else 0.0
-
             by_event[event_id] = CachedMatch(
-                winner_indices=np.array(w_idx, dtype=np.int32),
-                loser_indices=np.array(l_idx, dtype=np.int32),
+                winner_indices=participant_indices[: len(won)],
+                loser_indices=participant_indices[len(won) :],
                 participant_indices=participant_indices,
-                pair_weight=float(pair_weight),
+                pair_weight=weight / (len(won) * len(lost)),
                 sigma=float(sigma),
             )
 
-            for player_id in winners:
-                if player_id in self.node_to_idx:
-                    entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=True)
-                    )
-            for player_id in losers:
-                if player_id in self.node_to_idx:
-                    entity_match_index[player_id].append(
-                        EntityMatchRef(match_id=mid, event_id=event_id, is_win=False)
-                    )
+            # Every player on one side shares a single immutable reference.
+            win_ref = EntityMatchRef(match_id=mid, event_id=event_id, is_win=True)
+            loss_ref = EntityMatchRef(match_id=mid, event_id=event_id, is_win=False)
+            for player_id, _ in won:
+                entity_match_index[player_id].append(win_ref)
+            for player_id, _ in lost:
+                entity_match_index[player_id].append(loss_ref)
 
         frozen_index = {
             entity_id: tuple(refs)
             for entity_id, refs in entity_match_index.items()
         }
         return cache, frozen_index
+
+    def prepare_solvers(self) -> None:
+        self._win_solver.prepare()
+        self._loss_solver.prepare()
+
+    @cached_property
+    def _adaptive_matrices(self) -> tuple[sp.csr_matrix, sp.csr_matrix]:
+        """Create row-oriented sparse matrices on the first adaptive query.
+
+        Only the adaptive solver may use these. It scales every dangling column
+        by zero and sends that mass through the prior, so the teleport fill is
+        left out here. The other strategies read the fill in A_win and A_loss.
+        """
+        return (
+            _without_dangling_fill(self.A_win, self.T_win),
+            _without_dangling_fill(self.A_loss, self.T_loss),
+        )
 
     def _compute_score_at(
         self,
@@ -1050,34 +1158,13 @@ class LOOAnalyzer:
             "event_id": match_ref.event_id,
         }
 
-    def _impact_of_match_on_entity_variant(
-        self,
-        match_id: int,
-        entity_id: int,
-        *,
-        event_id: int | None,
-        include_teleport: bool,
-        solve_strategy: str,
-        combine_rhs: bool,
-        approx_steps: int,
-        use_numba: bool,
-        tol: float,
-        max_iter: int,
-    ) -> dict[str, Any]:
-        k = self.node_index_for_entity(entity_id)
-        if k is None:
-            return {
-                "ok": False,
-                "reason": f"entity_id {entity_id} not found in node mapping",
-            }
-
-        match_data = self._cached_match(match_id, event_id)
-        if match_data is None:
-            return {
-                "ok": False,
-                "reason": f"match_id {match_id} not found or has no valid edges",
-            }
-
+    def _solve_removed_match(
+        self, match_data: CachedMatch, *, include_teleport: bool,
+        solve_strategy: str = "exact", score_target: tuple[int, float, float] | None = None,
+        combine_rhs: bool = True, approx_steps: int = 3, use_numba: bool = False,
+        tol: float = 1e-10, max_iter: int = 400,
+    ) -> tuple[tuple[np.ndarray, dict], tuple[np.ndarray, dict]]:
+        """Solve for both rank vectors after removing one match."""
         rows_w, cols_w, wts_w = match_data.triplets("win")
         rows_l, cols_l, wts_l = match_data.triplets("loss")
         delta_rho = (
@@ -1086,47 +1173,9 @@ class LOOAnalyzer:
             else None
         )
 
-        flux_estimate = self._estimate_match_flux(
-            match_id, entity_id, event_id=event_id, use_numba=use_numba
+        power_win, power_loss = (
+            self._adaptive_matrices if solve_strategy == "adaptive" else (None, None)
         )
-        if abs(flux_estimate) < 1e-12:
-            old_score = float(self.actual_scores[k])
-            return {
-                "ok": True,
-                "entity_id": entity_id,
-                "match_id": match_id,
-                "old": {
-                    "score": old_score,
-                    "s_win": float(self.s_win[k]),
-                    "s_loss": float(self.s_loss[k]),
-                    "rho": float(self.rho[k]),
-                },
-                "new": {
-                    "score": old_score,
-                    "s_win": float(self.s_win[k]),
-                    "s_loss": float(self.s_loss[k]),
-                    "rho": float(self.rho[k]),
-                },
-                "delta": {
-                    "score": 0.0,
-                    "s_win": 0.0,
-                    "s_loss": 0.0,
-                    "rho": 0.0,
-                },
-                "internals": {
-                    "alpha": self.alpha,
-                    "lambda_smooth": self.lam,
-                    "k_win_columns": 0,
-                    "k_loss_columns": 0,
-                    "teleport_applied": False,
-                    "flux_estimate": flux_estimate,
-                    "early_exit": "negligible_flux",
-                    "solve_strategy": solve_strategy,
-                    "combine_rhs": combine_rhs,
-                    "approx_steps": approx_steps,
-                    "use_numba": use_numba,
-                },
-            }
 
         s_win_new, aux_win = loo_update_graph_exact(
             self.A_win,
@@ -1142,6 +1191,8 @@ class LOOAnalyzer:
             max_iter=max_iter,
             R_solve=self._win_solver.solve,
             solve_strategy=solve_strategy,
+            score_target=score_target,
+            power_matrix=power_win,
             combine_rhs=combine_rhs,
             approx_steps=approx_steps,
             check_conditioning=self._run_validity_checks,
@@ -1165,6 +1216,8 @@ class LOOAnalyzer:
             max_iter=max_iter,
             R_solve=self._loss_solver.solve,
             solve_strategy=solve_strategy,
+            score_target=score_target,
+            power_matrix=power_loss,
             combine_rhs=combine_rhs,
             approx_steps=approx_steps,
             check_conditioning=self._run_validity_checks,
@@ -1174,14 +1227,100 @@ class LOOAnalyzer:
                 "s_loss_new", s_loss_new, aux_loss.get("rho_new", self.rho)
             )
 
+        return (s_win_new, aux_win), (s_loss_new, aux_loss)
+
+    def _impact_of_match_on_entity_variant(
+        self,
+        match_id: int,
+        entity_id: int,
+        *,
+        event_id: int | None,
+        include_teleport: bool,
+        solve_strategy: str = "exact",
+        combine_rhs: bool = True,
+        approx_steps: int = 3,
+        use_numba: bool = False,
+        tol: float = 1e-10,
+        max_iter: int = 400,
+        score_tolerance: float = 1e-3,
+        shared_update: tuple[tuple[np.ndarray, dict], tuple[np.ndarray, dict]] | None = None,
+    ) -> dict[str, Any]:
+        k = self.node_index_for_entity(entity_id)
+        if k is None:
+            return {
+                "ok": False,
+                "reason": f"entity_id {entity_id} not found in node mapping",
+            }
+
+        match_data = self._cached_match(match_id, event_id)
+        if match_data is None:
+            return {
+                "ok": False,
+                "reason": f"match_id {match_id} not found or has no valid edges",
+            }
+
+        refs = self._entity_match_index.get(entity_id, ())
+        isolated = len(refs) == 1 and k in match_data.participant_indices
+        # An isolated player's exposure can reach the numerical floor. Use the
+        # stationary inflow formula below directly in that case.
+        adaptive = solve_strategy == "adaptive"
+        graph_strategy = "exact" if adaptive and isolated else solve_strategy
+        graph_target = (k, self.lam, score_tolerance / 2) if adaptive else None
+        if shared_update is None:
+            shared_update = self._solve_removed_match(
+                match_data, include_teleport=include_teleport, solve_strategy=graph_strategy,
+                score_target=graph_target, combine_rhs=combine_rhs, approx_steps=approx_steps,
+                use_numba=use_numba, tol=tol, max_iter=max_iter,
+            )
+        (s_win_new, aux_win), (s_loss_new, aux_loss) = shared_update
+        new_win, new_loss = float(s_win_new[k]), float(s_loss_new[k])
         rho_new = aux_win.get("rho_new", self.rho) if include_teleport else self.rho
         old_score = float(self.actual_scores[k])
-        new_score_computed = self._compute_score_at(
-            s_win_new, s_loss_new, rho_new, k
-        )
+        if graph_strategy == "exact" and isolated:
+            # After a player's last match disappears, their only inflow is
+            # proportional to rho_new[k]. Form the ratio before multiplying by
+            # that tiny floor to avoid cancellation in the low-rank correction.
+            _, cols_w, wts_w = match_data.triplets("win")
+            _, cols_l, wts_l = match_data.triplets("loss")
+            win_factor = _isolated_inflow_factor(
+                s_win_new, self.T_win, cols_w, wts_w, self.alpha
+            )
+            loss_factor = _isolated_inflow_factor(
+                s_loss_new, self.T_loss, cols_l, wts_l, self.alpha
+            )
+            new_win = float(rho_new[k] * win_factor)
+            new_loss = float(rho_new[k] * loss_factor)
+            new_score_computed = float(
+                np.log((win_factor + self.lam) / (loss_factor + self.lam))
+            )
+        else:
+            new_score_computed = self._compute_score_at(s_win_new, s_loss_new, rho_new, k)
         score_delta = new_score_computed - float(self._baseline_scores[k])
         new_score = old_score + score_delta
 
+        bounds = {}
+        if solve_strategy == "power":
+            bounds = {
+                "win_pr_l1_bound": aux_win["rank_l1_bound"],
+                "loss_pr_l1_bound": aux_loss["rank_l1_bound"],
+            }
+
+        if adaptive:
+            win_bound = aux_win.get("log_error_bound")
+            loss_bound = aux_loss.get("log_error_bound")
+            bounds.update({
+                "win_steps": aux_win.get("steps", 0 if isolated else approx_steps),
+                "loss_steps": aux_loss.get("steps", 0 if isolated else approx_steps),
+                "win_exact": win_bound is None,
+                "loss_exact": loss_bound is None,
+                "win_log_error_bound": win_bound,
+                "loss_log_error_bound": loss_bound,
+                "score_tolerance": score_tolerance,
+                "score_error_bound": (
+                    win_bound + loss_bound
+                    if win_bound is not None and loss_bound is not None else None
+                ),
+            })
         return {
             "ok": True,
             "entity_id": entity_id,
@@ -1194,14 +1333,14 @@ class LOOAnalyzer:
             },
             "new": {
                 "score": new_score,
-                "s_win": float(s_win_new[k]),
-                "s_loss": float(s_loss_new[k]),
+                "s_win": new_win,
+                "s_loss": new_loss,
                 "rho": float(rho_new[k]),
             },
             "delta": {
                 "score": score_delta,
-                "s_win": float(s_win_new[k] - self.s_win[k]),
-                "s_loss": float(s_loss_new[k] - self.s_loss[k]),
+                "s_win": float(new_win - self.s_win[k]),
+                "s_loss": float(new_loss - self.s_loss[k]),
                 "rho": float(rho_new[k] - self.rho[k]),
             },
             "internals": {
@@ -1215,6 +1354,7 @@ class LOOAnalyzer:
                 "combine_rhs": combine_rhs,
                 "approx_steps": approx_steps,
                 "use_numba": use_numba,
+                **bounds,
             },
         }
 
@@ -1254,6 +1394,32 @@ class LOOAnalyzer:
             max_iter=max_iter,
         )
 
+    def impacts_of_match_on_entities(
+        self, match_id: int, entity_ids: Iterable[int], include_teleport: bool = True,
+        *, event_id: int | None = None, perturbation_steps: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Share the rank vectors for exact or fixed-step perturbation reports."""
+        strategy = "exact" if perturbation_steps is None else "neumann"
+        steps = 3 if perturbation_steps is None else operator.index(perturbation_steps)
+        if isinstance(perturbation_steps, bool) or steps < 1:
+            raise ValueError("perturbation_steps must be a positive integer")
+        requested = list(entity_ids)
+        update = None
+        if any(entity_id in self.node_to_idx for entity_id in requested):
+            match = self._cached_match(match_id, event_id)
+            if match is not None:
+                update = self._solve_removed_match(
+                    match, include_teleport=include_teleport, solve_strategy=strategy,
+                    approx_steps=steps,
+                )
+        return [
+            self._impact_of_match_on_entity_variant(
+                match_id, entity_id, event_id=event_id, include_teleport=include_teleport,
+                solve_strategy=strategy, approx_steps=steps, shared_update=update,
+            )
+            for entity_id in requested
+        ]
+
     def impact_of_match_on_entity_variant(
         self,
         match_id: int,
@@ -1264,8 +1430,14 @@ class LOOAnalyzer:
         include_teleport: bool = True,
         tol: float = 1e-10,
         max_iter: int = 400,
+        score_tolerance: float = 1e-3,
     ) -> dict[str, Any]:
         """Internal variant hook for benchmark and profiling experiments."""
+        if variant == "adaptive":
+            if not self._log_scores:
+                raise ValueError("score_tolerance requires log-transformed scores")
+            if not np.isfinite(score_tolerance) or score_tolerance <= 0:
+                raise ValueError("score_tolerance must be positive and finite")
         variant_map = {
             "exact_separate": {
                 "solve_strategy": "exact",
@@ -1291,6 +1463,18 @@ class LOOAnalyzer:
                 "approx_steps": 4,
                 "use_numba": False,
             },
+            "adaptive": {
+                "solve_strategy": "adaptive",
+                "combine_rhs": True,
+                "approx_steps": 8,
+                "use_numba": False,
+            },
+            "warm_start_4": {
+                "solve_strategy": "power",
+                "combine_rhs": False,
+                "approx_steps": 4,
+                "use_numba": False,
+            },
             "exact_combined_numba": {
                 "solve_strategy": "exact",
                 "combine_rhs": True,
@@ -1305,17 +1489,16 @@ class LOOAnalyzer:
         if config["use_numba"] and not _loo_numba.NUMBA_AVAILABLE:
             raise RuntimeError("Requested numba LOO variant but numba is unavailable")
 
+        if variant == "adaptive":
+            config["score_tolerance"] = score_tolerance
         return self._impact_of_match_on_entity_variant(
             match_id,
             entity_id,
             event_id=event_id,
             include_teleport=include_teleport,
-            solve_strategy=config["solve_strategy"],
-            combine_rhs=config["combine_rhs"],
-            approx_steps=config["approx_steps"],
-            use_numba=config["use_numba"],
             tol=tol,
             max_iter=max_iter,
+            **config,
         )
 
     def analyze_entity_matches(

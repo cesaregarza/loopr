@@ -12,6 +12,19 @@ if TYPE_CHECKING:
     from typing import Any
 
 
+@dataclass(frozen=True)
+class LineupPairSupport:
+    """Schedule evidence for the difference between two player coefficients."""
+
+    entity_a: int
+    entity_b: int
+    games_a: int
+    games_b: int
+    distinguishing_games: int
+    same_component: bool
+    remaining_variance_fraction: float | None
+
+
 @dataclass
 class RankResult:
     """Results from a ranking algorithm run."""

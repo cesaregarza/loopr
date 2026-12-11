@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -13,6 +14,8 @@ from loopr.algorithms._log_odds_common import (
     resolve_lambda,
     teleport_from_share,
 )
+from loopr.algorithms._lineup import rank_resolved_lineups
+from loopr.algorithms._teammates import teammate_log_scores
 from loopr.core import (
     Clock,
     ExposureLogOddsConfig,
@@ -23,7 +26,7 @@ from loopr.core import (
     pagerank_from_adjacency,
 )
 from loopr.core.connectivity import (
-    analyze_graph_connectivity,
+    analyze_match_connectivity,
     filter_resolved_matches_to_entities,
 )
 from loopr.core.logging import get_logger
@@ -33,9 +36,11 @@ from loopr.core.preparation import (
     prepare_weighted_matches,
     resolve_match_participants,
 )
+from loopr.core.results import LineupPairSupport, RankResult
 from loopr.schema import prepare_rank_inputs
 
 if TYPE_CHECKING:
+    from loopr.algorithms._lineup_support import LineupSupportDesign
     from loopr.analysis.loo_analyzer import LOOAnalyzer
 
 
@@ -78,14 +83,26 @@ class ExposureLogOddsEngine:
                 now_timestamp=(now_ts if now_ts is not None else time.time())
             )
 
-        self.last_result: ExposureLogOddsResult | None = None
+        self.last_result: RankResult | None = None
         self._last_rho: np.ndarray | None = None
+        self._lineup_support: LineupSupportDesign | None = None
         self._loo_analyzer: LOOAnalyzer | None = None
         self._loo_matches_df: pl.DataFrame | None = None
         self._loo_players_df: pl.DataFrame | None = None
         self._converted_matches_df: pl.DataFrame | None = None
         self.last_stage_timings: dict[str, float] | None = None
         self.last_connectivity_report: dict[str, Any] | None = None
+
+    def _replace_loo_inputs(
+        self, matches: pl.DataFrame | None = None, rho: np.ndarray | None = None,
+    ) -> None:
+        """Invalidate diagnostics when a new ranking (including an empty one) is ready."""
+        self._converted_matches_df = matches
+        self._lineup_support = None
+        self._last_rho = rho
+        self._loo_analyzer = None
+        self._loo_matches_df = None
+        self._loo_players_df = None
 
     def _connectivity_message(
         self,
@@ -126,8 +143,10 @@ class ExposureLogOddsEngine:
         *,
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
+        include_teammate_score: bool = False,
+        method: str = "pagerank",
     ) -> pl.DataFrame:
-        """Rank prepared internal inputs using the Exposure Log-Odds algorithm.
+        """Rank prepared inputs using the requested player scoring method.
 
         Args:
             matches: DataFrame containing match data.
@@ -137,6 +156,10 @@ class ExposureLogOddsEngine:
         Returns:
             DataFrame containing entity rankings.
         """
+        if method not in ("pagerank", "lineup"):
+            raise ValueError("method must be 'pagerank' or 'lineup'")
+        if method == "lineup" and include_teammate_score:
+            raise ValueError("include_teammate_score is defined for method='pagerank'.")
         if component_policy not in VALID_COMPONENT_POLICIES:
             raise ValueError(
                 "component_policy must be one of: "
@@ -205,10 +228,11 @@ class ExposureLogOddsEngine:
                 "kept_entity_count": 0,
                 "dropped_entity_count": 0,
             }
+            self.last_result = None
+            self._replace_loo_inputs()
             return pl.DataFrame()
 
-        connectivity_graph = prepare_graph_inputs(resolved)
-        connectivity_report = analyze_graph_connectivity(connectivity_graph)
+        connectivity_report = analyze_match_connectivity(resolved.matches)
         resolved_matches = resolved.matches
         filtered_active_entities = active_entities
         warning_message: str | None = None
@@ -242,13 +266,7 @@ class ExposureLogOddsEngine:
             )
             self.logger.warning(warning_message)
 
-        graph_inputs = prepare_graph_inputs(
-            resolved_matches,
-            active_entities=filtered_active_entities,
-        )
-        mdf = graph_inputs.matches
-        self._converted_matches_df = mdf
-        stage_timings["match_preparation"] = time.perf_counter() - stage_start
+        mdf = resolved_matches
         kept_entity_count = (
             connectivity_report.largest_component_entity_count
             if connectivity_report.is_disconnected
@@ -279,6 +297,24 @@ class ExposureLogOddsEngine:
             "kept_entity_count": kept_entity_count,
             "dropped_entity_count": dropped_entity_count,
         }
+        if method == "lineup":
+            stage_timings["match_preparation"] = time.perf_counter() - stage_start
+            lineup_start = time.perf_counter()
+            result, state = rank_resolved_lineups(
+                mdf, filtered_active_entities, self.config, self.clock.now
+            )
+            stage_timings["lineup_fit"] = time.perf_counter() - lineup_start
+            stage_timings["total"] = time.perf_counter() - start_time
+            state.stage_timings = stage_timings.copy()
+            state.computation_time = stage_timings["total"]
+            self.last_result = state
+            self.last_stage_timings = stage_timings
+            self.tournament_influence = tournament_influence
+            self._replace_loo_inputs(mdf)
+            return result
+
+        graph_inputs = prepare_graph_inputs(mdf, active_entities=filtered_active_entities)
+        stage_timings["match_preparation"] = time.perf_counter() - stage_start
         entity_metrics = graph_inputs.entity_metrics
 
         # 3) Use the shared graph-prep artifacts for node setup.
@@ -291,6 +327,8 @@ class ExposureLogOddsEngine:
             stage_timings["node_setup"] = time.perf_counter() - stage_start
             stage_timings["total"] = time.perf_counter() - start_time
             self.last_stage_timings = stage_timings
+            self.last_result = None
+            self._replace_loo_inputs()
             return pl.DataFrame()
         node_to_idx = graph_inputs.node_to_idx
         num_nodes = len(node_ids)
@@ -303,7 +341,6 @@ class ExposureLogOddsEngine:
             aggregated_metrics=entity_metrics,
             index_mapping=index_mapping,
         )
-        self._last_rho = rho
         stage_timings["node_setup"] = time.perf_counter() - stage_start
 
         # 5) Triplets for A_win (loser -> winner), then mirror for A_loss
@@ -348,10 +385,13 @@ class ExposureLogOddsEngine:
         # 8) Log-odds scores
         win_smooth = win_pagerank + lambda_smooth * rho
         loss_smooth = loss_pagerank + lambda_smooth * rho
-        scores = (
-            np.log(win_smooth / loss_smooth)
-            if self.config.apply_log_transform
-            else (win_smooth / loss_smooth)
+        odds = win_smooth / loss_smooth
+        scores = np.log(odds) if self.config.apply_log_transform else odds
+        # The optional output is in log units even if the caller requests ratios.
+        extra_log_scores = (
+            np.log(odds)
+            if include_teammate_score and not self.config.apply_log_transform
+            else None
         )
 
         # 9) Inactivity decay
@@ -361,13 +401,15 @@ class ExposureLogOddsEngine:
                 index_mapping,
                 num_nodes,
             )
-            scores = apply_inactivity_decay(
-                scores,
+            decay_args = (
                 last_ts,
                 self.clock.now,
-                delay_days=self.config.engine.score_decay_delay_days,
-                decay_rate=self.config.engine.score_decay_rate,
+                self.config.engine.score_decay_delay_days,
+                self.config.engine.score_decay_rate,
             )
+            scores = apply_inactivity_decay(scores, *decay_args)
+            if extra_log_scores is not None:
+                extra_log_scores = apply_inactivity_decay(extra_log_scores, *decay_args)
 
         # 10) Calculate reporting exposure
         exposure = reporting_exposure(
@@ -383,6 +425,14 @@ class ExposureLogOddsEngine:
         if self.config.engine.min_exposure is not None:
             mask = exposure >= float(self.config.engine.min_exposure)
 
+        extra_columns = {}
+        if include_teammate_score:
+            adjustment_start = time.perf_counter()
+            extra_columns["teammate_log_score"] = teammate_log_scores(
+                mdf, node_ids, scores if extra_log_scores is None else extra_log_scores
+            )
+            stage_timings["teammate_adjustment"] = time.perf_counter() - adjustment_start
+
         # 12) Build result dataframe
         stage_start = time.perf_counter()
         result = (
@@ -393,6 +443,7 @@ class ExposureLogOddsEngine:
                     "win_pr": win_pagerank,
                     "loss_pr": loss_pagerank,
                     "exposure": exposure,
+                    **extra_columns,
                 }
             )
             .filter(pl.Series("active", mask))
@@ -420,6 +471,8 @@ class ExposureLogOddsEngine:
             stage_timings=stage_timings.copy(),
         )
 
+        self._replace_loo_inputs(mdf, rho)
+
         # Store tournament influence for analysis tools
         self.tournament_influence = tournament_influence
 
@@ -436,8 +489,10 @@ class ExposureLogOddsEngine:
         *,
         appearances: pl.DataFrame | None = None,
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
+        include_teammate_score: bool = False,
+        method: str = "pagerank",
     ) -> pl.DataFrame:
-        """Validate neutral inputs and return `entity_id` rankings."""
+        """Rank entities using PageRank or a regularized fit of whole lineups."""
         inputs = prepare_rank_inputs(matches, participants, appearances)
         result = self._rank_internal(
             inputs.matches,
@@ -445,16 +500,51 @@ class ExposureLogOddsEngine:
             tournament_influence,
             appearances=inputs.appearances,
             component_policy=component_policy,
+            include_teammate_score=include_teammate_score,
+            method=method,
         )
         if result.is_empty():
+            if method == "lineup":
+                return pl.DataFrame(
+                    schema={
+                        "player_rank": pl.Int64,
+                        "entity_id": pl.Int64,
+                        "score": pl.Float64,
+                        "exposure": pl.Float64,
+                    }
+                )
+            if include_teammate_score:
+                return result.with_columns(
+                    pl.Series("teammate_log_score", [], dtype=pl.Float64)
+                )
             return result
         return result.rename({"id": "entity_id"})
+
+    def lineup_pair_support(self, entity_a: int, entity_b: int) -> LineupPairSupport:
+        """Measure evidence for a pair's lineup coefficient difference in the last fit.
+
+        Uses the resolved games, weights and component policy of either ranking method.
+        The fraction measures remaining unit-prior variance before inactivity decay.
+        Separate positive-weight components have no estimate of their relative level.
+        """
+        if self.last_result is None or self._converted_matches_df is None:
+            raise ValueError("Call rank_entities() on a nonempty history first.")
+        if entity_a == entity_b:
+            raise ValueError("Choose two distinct entity IDs.")
+        if self._lineup_support is None:
+            from loopr.algorithms._lineup_support import LineupSupportDesign
+
+            self._lineup_support = LineupSupportDesign(
+                self._converted_matches_df, self.last_result.ids
+            )
+        return self._lineup_support.compare(entity_a, entity_b)
 
     def prepare_loo_analyzer(
         self,
         matches_df: pl.DataFrame | None = None,
         players_df: pl.DataFrame | None = None,
         force_rebuild: bool = False,
+        *, defer_solvers: bool = False,
     ) -> None:
         """
         Prepare LOO analyzer with pre-factorized solvers for fast repeated analysis.
@@ -466,11 +556,15 @@ class ExposureLogOddsEngine:
             matches_df: Optional matches DataFrame (uses internal converted if None)
             players_df: Optional players DataFrame (uses last ranking data if None)
             force_rebuild: Force rebuild even if analyzer exists
+            defer_solvers: Prepare each exact factorization on first use.
         """
         if self.last_result is None:
             raise ValueError(
                 "Must call rank_entities() before preparing LOO analyzer"
             )
+
+        if not isinstance(self.last_result, ExposureLogOddsResult):
+            raise ValueError("Match-impact diagnostics require a PageRank fit.")
 
         # Use internal converted matches if not provided
         if matches_df is None:
@@ -500,18 +594,20 @@ class ExposureLogOddsEngine:
                 and self._loo_players_df is not None
                 and players_df.equals(self._loo_players_df)
             ):
+                if not defer_solvers:
+                    self._loo_analyzer.prepare_solvers()
                 self.logger.info(
                     "LOO analyzer already prepared, reusing existing infrastructure"
                 )
                 return
 
-        self.logger.info(
-            "Preparing LOO analyzer with pre-factorized solvers..."
-        )
+        self.logger.info("Preparing LOO analyzer...")
         from loopr.analysis.loo_analyzer import LOOAnalyzer
 
         start_time = time.time()
-        self._loo_analyzer = LOOAnalyzer(self, matches_df, players_df)
+        self._loo_analyzer = LOOAnalyzer(
+            self, matches_df, players_df, defer_solvers=defer_solvers
+        )
         self._loo_matches_df = matches_df
         self._loo_players_df = players_df
 
@@ -531,6 +627,7 @@ class ExposureLogOddsEngine:
         include_teleport: bool = True,
         *,
         event_id: int | None = None,
+        score_tolerance: float | None = None,
     ) -> dict[str, Any]:
         """
         Analyze the impact of removing a match on an entity's score.
@@ -543,6 +640,8 @@ class ExposureLogOddsEngine:
             match_id: Match to analyze
             entity_id: Entity to check impact for
             include_teleport: Whether to include teleport vector changes
+            score_tolerance: Optional absolute log-score error target. Supplying a
+                positive tolerance requests adaptive iteration with an exact fallback.
 
         Returns:
             Dictionary with impact analysis
@@ -550,10 +649,32 @@ class ExposureLogOddsEngine:
         # Auto-prepare LOO analyzer if not ready
         if self._loo_analyzer is None:
             self.logger.info("LOO analyzer not prepared, initializing now...")
-            self.prepare_loo_analyzer()
+            self.prepare_loo_analyzer(defer_solvers=score_tolerance is not None)
 
+        if score_tolerance is not None:
+            return self._loo_analyzer.impact_of_match_on_entity_variant(
+                match_id, entity_id, include_teleport=include_teleport,
+                variant="adaptive", event_id=event_id, score_tolerance=score_tolerance,
+            )
         return self._loo_analyzer.impact_of_match_on_entity(
             match_id, entity_id, include_teleport, event_id=event_id
+        )
+
+    def analyze_match_impacts(
+        self, match_id: int, entity_ids: Iterable[int], include_teleport: bool = True,
+        *, event_id: int | None = None, perturbation_steps: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Compute effects of removing one match for several players at once.
+
+        By default reports match successive exact analyze_match_impact calls in
+        input order. A positive perturbation_steps uses that many terms of the
+        Neumann approximation for shortlisting. Any fitted player can be requested.
+        """
+        if self._loo_analyzer is None:
+            self.prepare_loo_analyzer(defer_solvers=True)
+        return self._loo_analyzer.impacts_of_match_on_entities(
+            match_id, entity_ids, include_teleport, event_id=event_id,
+            perturbation_steps=perturbation_steps,
         )
 
     def analyze_entity_matches(

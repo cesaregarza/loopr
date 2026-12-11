@@ -8,6 +8,8 @@ patterns, engine behavior, and analysis features.
 
 ## Guide
 
+- [When to use LOOPR](when-to-use-loopr.md)
+  - checking roster coverage, comparing former teammates and evaluating a leaderboard against peer votes
 - [input-patterns.md](input-patterns.md)
   - detailed schema guidance for `matches`, `participants`, and `appearances`
   - when to use `prepare_rank_inputs(...)`
@@ -32,6 +34,10 @@ patterns, engine behavior, and analysis features.
 - [validation-harness.md](validation-harness.md)
   - reusable contract for future evaluation runs, variants, and report outputs
   - domain-agnostic workflow with Sendou Plus as the first reference example
+- [lineup-ranking.md](lineup-ranking.md)
+  - whole-lineup scoring, individual skill recovery and held-out BT forecasts
+- [bt-matchup-forecasts.md](bt-matchup-forecasts.md)
+  - forecasting with unrated players, chronological benchmarks and calibration checks
 - [ablations.md](ablations.md)
   - how to compare modeling ingredients cleanly
   - suggested ablation families, metrics, table shapes, and a default grid

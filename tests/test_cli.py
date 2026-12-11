@@ -227,3 +227,16 @@ def test_cli_rank_warns_and_keeps_largest_component(
     assert exit_code == 0
     rankings = pl.read_csv(output_path)
     assert set(rankings["entity_id"].to_list()) == {1, 2}
+
+def test_cli_lineup_method(single_match_neutral_tables, tmp_path):
+    tables = single_match_neutral_tables
+    for key in ("matches", "participants", "appearances"):
+        tables[key].write_csv(tmp_path / f"{key}.csv")
+    args = ["rank", "--method", "lineup", "--now-ts", "1700000000"]
+    for key in ("matches", "participants", "appearances"):
+        args.extend(["--" + key, str(tmp_path / f"{key}.csv")])
+    output = tmp_path / "lineup.csv"
+    assert main([*args, "--output", str(output)]) == 0
+    ranked = pl.read_csv(output)
+    assert ranked.columns == ["player_rank", "entity_id", "score", "exposure"]
+    assert ranked["score"].is_sorted(descending=True)

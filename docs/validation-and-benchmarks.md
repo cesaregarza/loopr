@@ -74,6 +74,19 @@ PYTHONPATH=src python benchmarks/benchmark_rank_entities.py \
 
 This is the right benchmark for implementation cost, not model quality.
 
+#### Reusing the tournament matchup graph
+
+Each tournament-strength iteration changes the weights of existing player pairs.
+LOOPR builds the sparse row and column layout once per fit and fills in the new
+weights at each iteration. On an archived Splatoon snapshot with 23,066 matches
+and 5,039 players, median in-memory `rank_entities` time fell from 598 to 491 ms
+with PageRank and from 676 to 541 ms with the lineup estimator. Player ordering
+agreed under both methods. The largest absolute change in any individual score
+on the full snapshot was 2.4 × 10⁻¹³. Times cover eight alternating, warmed fits
+per version on one CPU with a fixed August 1, 2025 cutoff. On a smaller
+1,214-match snapshot the reductions were 48 to 42 ms and 52 to 46 ms.
+[Public match data](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate)
+
 ### 3. Predictive Or External Validation
 
 This is where a domain project has to do its own work.

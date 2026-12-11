@@ -1,3 +1,5 @@
+from types import SimpleNamespace
+
 import numpy as np
 import polars as pl
 import pytest
@@ -5,6 +7,8 @@ import pytest
 from loopr import ExposureLogOddsConfig, LOOPREngine
 from loopr.analysis.loo_analyzer import (
     CachedMatch,
+    EntityMatchRef,
+    LOOAnalyzer,
     delta_rho_for_match,
     exposures_for_match,
 )
@@ -300,3 +304,131 @@ def test_loo_rejects_duplicate_match_within_event(event_local_schedule):
 
     with pytest.raises(ValueError, match="Duplicate match_id 7 in event_id 10"):
         engine.prepare_loo_analyzer()
+
+
+def test_adaptive_impact_selects_the_requested_event(event_local_schedule):
+    matches, players = event_local_schedule
+    engine = LOOPREngine(now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    with pytest.raises(ValueError, match="specify event_id"):
+        engine.analyze_match_impact(7, 1, score_tolerance=1e-4)
+    changes = []
+    for event in (10, 20):
+        exact = engine.analyze_match_impact(7, 1, event_id=event)
+        adaptive = engine.analyze_match_impact(7, 1, event_id=event, score_tolerance=1e-4)
+        changes.append(adaptive["delta"]["score"])
+        assert abs(adaptive["new"]["score"] - exact["new"]["score"]) <= 1e-4
+    assert changes[0] * changes[1] < 0
+
+
+@pytest.mark.parametrize("teleport", [False, True])
+def test_shared_match_impacts_solve_once_and_preserve_each_report(monkeypatch, teleport):
+    from loopr.analysis import loo_analyzer as module
+
+    # Removing match 7 isolates players 11 and 12. Player 30 did not appear in 7.
+    matches = pl.DataFrame({
+        "event_id": [1, 1, 1], "match_id": [7, 8, 9],
+        "winner_id": [1, 2, 3], "loser_id": [2, 3, 2],
+    })
+    players = pl.DataFrame({
+        "event_id": [1] * 4, "group_id": [1, 1, 2, 3], "entity_id": [11, 12, 20, 30],
+    })
+    engine = LOOPREngine(config=ExposureLogOddsConfig(use_tick_tock_active=False),
+                         now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    ids = [12, 30, 11, 20, -1, 12]
+    expected = [engine.analyze_match_impact(7, p, teleport) for p in ids]
+    original = module.loo_update_graph_exact
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(module, "loo_update_graph_exact", counted)
+    assert engine.analyze_match_impacts(7, iter(ids), teleport) == expected
+    assert len(calls) == 2
+    assert engine.analyze_match_impacts(7, []) == []
+    assert engine.analyze_match_impacts(7, [-1]) == [expected[4]]
+    assert not engine.analyze_match_impacts(900, [11])[0]["ok"]
+    assert len(calls) == 2
+
+
+def test_shared_match_impacts_respect_event_and_refit(event_local_schedule):
+    matches, players = event_local_schedule
+    engine = LOOPREngine(config=ExposureLogOddsConfig(use_tick_tock_active=False),
+                         now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    with pytest.raises(ValueError, match="specify event_id"):
+        engine.analyze_match_impacts(7, [2, 1])
+    reports = engine.analyze_match_impacts(7, [2, 1], event_id=10)
+    expected = [engine.analyze_match_impact(7, p, event_id=10) for p in (2, 1)]
+    assert reports == expected
+    engine.rank_entities(matches.with_columns(winner_id=pl.col("loser_id"),
+                                               loser_id=pl.col("winner_id")), players)
+    revised = engine.analyze_match_impacts(7, [2, 1], event_id=10)
+    assert revised[0]["delta"]["score"] == pytest.approx(-reports[0]["delta"]["score"])
+
+
+@pytest.mark.parametrize("steps", [2, 4])
+def test_shared_perturbation_matches_scalar_screening(event_local_schedule, steps):
+    matches, players = event_local_schedule
+    engine = LOOPREngine(now_ts=1_700_000_000)
+    engine.rank_entities(matches, players)
+    got = engine.analyze_match_impacts(7, [1, 2], event_id=10, perturbation_steps=steps)
+    analyzer = engine.get_loo_analyzer()
+    assert analyzer._win_solver._solve is None
+    assert analyzer._loss_solver._solve is None
+    expected = [analyzer.impact_of_match_on_entity_variant(
+        7, p, variant=f"perturb_{steps}", event_id=10
+    ) for p in (1, 2)]
+    assert got == expected
+    with pytest.raises(ValueError):
+        engine.analyze_match_impacts(7, [1], event_id=10, perturbation_steps=0)
+
+
+def test_match_cache_keeps_rated_players_and_per_side_references():
+    frame = pl.DataFrame(
+        {
+            "match_id": [1, 1, 2, 3],
+            "tournament_id": [10, 20, 10, 10],
+            "winners": [[7, 8], [7], [99], [9, 7]],
+            "losers": [[9, 99], [8], [7], []],
+            "w_m": [2.0, 1.0, 1.0, 1.0],
+            "share": [0.5, 0.25, 0.1, 0.1],
+        }
+    )
+    # Player 99 has no rating. Match 2 has no rated winner and match 3 no loser.
+    stub = SimpleNamespace(
+        matches_df=frame, node_to_idx={7: 0, 8: 1, 9: 2}, _total_exposure=2.0
+    )
+    cache, index = LOOAnalyzer._build_match_cache(stub)
+
+    assert list(cache) == [1, 2, 3]
+    assert cache[2] == {10: None} and cache[3] == {10: None}
+    team, single = cache[1][10], cache[1][20]
+    for match, winners, losers in ((team, [0, 1], [2]), (single, [0], [1])):
+        assert match.winner_indices.tolist() == winners
+        assert match.loser_indices.tolist() == losers
+        assert match.participant_indices.tolist() == winners + losers
+        for indices in (
+            match.winner_indices, match.loser_indices, match.participant_indices
+        ):
+            assert indices.dtype == np.int32
+    assert (team.pair_weight, team.sigma) == (1.0, 0.25)
+    assert (single.pair_weight, single.sigma) == (1.0, 0.125)
+    assert team.estimated_bytes() == 40
+
+    def ref(event_id: int, is_win: bool) -> EntityMatchRef:
+        return EntityMatchRef(match_id=1, event_id=event_id, is_win=is_win)
+
+    assert list(index) == [7, 8, 9]
+    assert index == {
+        7: (ref(10, True), ref(20, True)),
+        8: (ref(10, True), ref(20, False)),
+        9: (ref(10, False),),
+    }
+
+    stub.matches_df = pl.concat([frame, frame.head(1)])
+    with pytest.raises(ValueError, match="Duplicate match_id 1 in event_id 10"):
+        LOOAnalyzer._build_match_cache(stub)

@@ -56,6 +56,10 @@ def _build_parser() -> argparse.ArgumentParser:
     rank_parser.add_argument("--participants", required=True, type=Path)
     rank_parser.add_argument("--appearances", type=Path)
     rank_parser.add_argument(
+        "--method", choices=["pagerank", "lineup"], default="pagerank",
+        help="Rank using PageRank log odds or a regularized whole-lineup fit.",
+    )
+    rank_parser.add_argument(
         "--component-policy",
         choices=["keep_largest", "allow", "error"],
         default="keep_largest",
@@ -85,6 +89,7 @@ def _run_rank_command(args: argparse.Namespace) -> int:
         appearances=appearances,
         now_ts=args.now_ts,
         component_policy=args.component_policy,
+        method=args.method,
     )
 
     if args.output is not None:

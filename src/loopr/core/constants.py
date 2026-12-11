@@ -8,6 +8,9 @@ SECONDS_PER_DAY = 86400.0
 # Lambda auto-tuning: target = fraction * median(win_pagerank)
 LAMBDA_TARGET_FRACTION = 0.025
 
+# Positive mass per node in the exposure-based teleport distribution
+TELEPORT_EPSILON = 1e-12
+
 # Internal schema columns (post-schema.py normalization)
 WINNERS = "winners"
 LOSERS = "losers"
