@@ -3,7 +3,11 @@ import polars as pl
 import pytest
 
 from loopr import ExposureLogOddsConfig, LOOPREngine, rank_entities
-from loopr.algorithms._lineup import rank_resolved_lineups
+from loopr.algorithms._lineup import (
+    _with_recurring_lineups,
+    lineup_design,
+    rank_resolved_lineups,
+)
 from loopr.core.connectivity import (
     analyze_graph_connectivity,
     analyze_match_connectivity,
@@ -56,6 +60,38 @@ def test_lineup_against_dense_oracle_with_repeats_and_unequal_sides():
         100.0,
     )
     np.testing.assert_allclose(reverse.scores, -fitted.scores, atol=1e-10)
+
+
+def test_recurring_roster_columns_use_sorted_rosters_and_positive_games():
+    rows = [
+        ([2, 10], [1, 2, 3], 1.0),
+        ([10, 2], [3, 2], 1.0),  # The same roster in another player order.
+        ([2, 3], [2, 1], 0.5),
+        ([1, 2], [3, 1, 2], 2.0),
+        ([4, 6], [5], 1.0),
+        ([6, 4], [2, 10], 0.0),  # A game of zero weight is not counted.
+        ([7, 8], [8, 7], 1.0),  # A roster facing itself is counted once.
+        ([5], [9], 1.0),
+        ([5], [9], 1.0),  # Single players never get a roster column.
+        ([7, 8], [9], 0.0),
+    ]
+    matches = pl.DataFrame(rows, orient="row", schema=["winners", "losers", "weight"])
+    design = lineup_design(matches, list(range(1, 11)))
+    result = _with_recurring_lineups(design, matches)
+
+    # Columns are ordered as the rosters sort: (1, 2), (1, 2, 3), (2, 3), (2, 10).
+    expected = np.zeros((len(rows), 4))
+    expected[0, [3, 1]] = 1, -1
+    expected[1, [3, 2]] = 1, -1
+    expected[2, [2, 0]] = 1, -1
+    expected[3, [0, 1]] = 1, -1
+    expected[5, 3] = -1  # A recurring roster keeps its games of zero weight.
+    assert result.format == "csr" and result.shape == (len(rows), 14)
+    assert np.array_equal(result[:, :10].toarray(), design.toarray())
+    assert np.array_equal(result[:, 10:].toarray(), expected)
+    # Without a recurring roster the design is returned as it is.
+    rest = design[4:]
+    assert _with_recurring_lineups(rest, matches[4:]) is rest
 
 
 def test_singleton_laplacian_ties_and_state_reset():
