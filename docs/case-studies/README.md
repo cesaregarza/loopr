@@ -1,31 +1,19 @@
-# Case Studies
+# Case studies
 
-These pages show what `loopr` looks like when applied to a real problem rather
-than just described as a library.
+These studies compare player rankings with community judgments. Neither
+ranking system used votes to fit its scores.
 
-They sit one layer below the main docs:
+| Community | Question | Read the results |
+| --- | --- | --- |
+| Rocket League (3v3) | Did the ranking agree with fans about the order of players within a region? | [Regional and global player polls](rocket-league.md) |
+| Splatoon (4v4) | Did a higher rating identify the player who passed a peer vote? | [November 2025 matched comparisons](../when-to-use-loopr.md#what-peer-votes-tell-us) and [the original Sendou Plus analysis](sendou-plus.md) |
 
-- the main docs explain the public API and internals
-- the validation docs explain how to evaluate the system
-- the case studies show a concrete domain, setup, and observed outcome
-- the validation harness docs explain how those reports should be structured
+The studies measure different decisions. Compare methods within each
+study and check which players had enough data to appear in the comparison.
 
-Each case study is intentionally structured with:
+## Test another community
 
-1. `Context`
-2. `Results`
-
-That keeps them closer to evidence reports than to product tutorials.
-
-## Available Case Studies
-
-- [sendou-plus.md](sendou-plus.md)
-  - outcomes-only `loopr` rankings vs Sendou Plus peer voting
-  - compares LOOPR against OpenSkill and simple activity baselines
-  - includes a compact ablation snapshot from the originating project
-
-## Related Reading
-
-- [../validation-harness.md](../validation-harness.md)
-- [../validation-and-benchmarks.md](../validation-and-benchmarks.md)
-- [../ablations.md](../ablations.md)
+- [Check schedule coverage](../when-to-use-loopr.md) before publishing a leaderboard.
+- [Choose an evaluation target](../validation-harness.md) and freeze the ratings before the decision.
+- [Compare model variants](../ablations.md) on the same players and events.
+- [Browse the benchmarks](../validation-and-benchmarks.md) for correctness, speed and model quality.

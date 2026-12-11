@@ -1,56 +1,68 @@
 # LOOPR
 
-**Rank individual players from team wins and losses.**
+**Rank individual players from team wins and losses, even when the teams change.**
 
-LOOPR is a Python library for competitions where players return and teams
-change. Give it match results and the players on each side. It follows each
-player across lineups and builds a season leaderboard that you can update
-after each tournament. The default PageRank method accounts for who beat
-whom, how recently they played and the strength of each event.
+LOOPR is a Python library and command-line tool for building player leaderboards.
+Give it match results and rosters. It follows players across teams and tournaments,
+so a new lineup can draw on every member's history. You don't need individual
+stats like goals, assists or eliminations.
+
+[Quick start](#quick-start) · [Rank your league](#rank-your-league) · [Evidence](#how-well-does-it-work) · [Documentation](docs/README.md) · [PyPI](https://pypi.org/project/loopr-ranking/)
 
 ## When to use LOOPR
 
-Consider LOOPR for a periodic leaderboard, such as the season standings for
-a weekly 4v4 cup. Look for three things in your league.
+Imagine a weekly draft league with 20 individual invitations to the finals.
+Everyone plays on a different team each week. Who gets the last spot?
 
-- **Returning players.** You can identify the same person across events and
-  tell who played each match, including substitutes.
-- **Changing teammates.** Players sometimes compete apart. Those results help
-  distinguish teammates who share many wins and losses.
-- **Shared opponents.** Matches link the groups you want to rank together,
-  either directly or through other players.
+Use LOOPR as a **tournament ranking system** when players return under stable
+IDs, teammates sometimes play apart, and opponents connect the groups you
+want to compare. That pattern can occur in pickup sports, esports tournaments
+and community leagues. Rebuild the leaderboard after each event.
 
 Try swapping two regular teammates' names on every team sheet. If every
-lineup stays the same, their results give you equal evidence for both
-players, however many matches they played.
+lineup stays the same, even hundreds of results give you no evidence to
+separate them. Rank intact squads together and keep disconnected pools
+separate. [Check your schedule before using a cutoff](docs/when-to-use-loopr.md).
 
-We tested this on **850 competitive Splatoon series** where former teammates
-faced each other. Both LOOPR methods predicted results better with each
-player's own rating than with an equal split of their combined strength.
-The improvement in log loss held in all five months tested.
-[Check your schedule and see the evidence](docs/when-to-use-loopr.md).
+## How well does it work?
 
-## Installation
+We compared rankings built from match results with community votes in two games.
+Neither LOOPR nor OpenSkill used votes to fit player ratings.
 
-With Python 3.10 or later, install the current checkout in a virtual environment:
+| Community | What counted as agreement? | LOOPR | OpenSkill |
+| --- | --- | ---: | ---: |
+| [Rocket League, 3v3](docs/case-studies/rocket-league.md) | Matching the fan order for 334 pairs within eight regional top tens | **73.2%** | 68.4% |
+| [Splatoon, 4v4](docs/when-to-use-loopr.md#what-peer-votes-tell-us) | Ranking the accepted candidate higher in 3,500 Sendou Plus pairs matched by tier and nomination status (November 2025) | **61.5%** | 49.3% |
 
-```bash
-git clone https://github.com/cesaregarza/loopr.git
-cd loopr
-python -m venv .venv
-source .venv/bin/activate  # On Windows PowerShell, use .venv\Scripts\Activate.ps1
-python -m pip install .
-loopr --version
-```
+These percentages measure agreement with the voters in each sample. Players
+appear in multiple pairs. OpenSkill's conservative rating (mean minus three
+standard deviations) led in three of the eight Rocket League regions.
 
-For the published release, use `python -m pip install loopr-ranking` in a fresh
-environment. Both installations use the Python import name `loopr`.
+**Do individual ratings still help after teammates split up?** In 850 Splatoon
+series where former teammates faced each other, forecasts using each player's
+own PageRank rating had lower log loss (0.589) than forecasts that split the
+pair's combined strength equally (0.605). [See the five monthly tests](docs/when-to-use-loopr.md#what-happened-when-former-teammates-met).
+
+For match prediction, benchmark on later games from your own league. In
+[141 IPL cricket matches](docs/lineup-ranking.md#real-team-outcomes), both
+LOOPR forecasts scored close to giving each team a 50% chance.
 
 ## Quick Start
 
-In the example league, Ada and Fern play together for the Comets in the first
-tournament. In the second, Fern joins the Foxes and faces Ada. Rank all 20
-players across four tournaments, then look up the two former teammates.
+Run this in an empty directory with Python 3.10 or later and a fresh virtual
+environment. The [sample league](examples/quickstart/) has four tournaments
+and 20 players. Each team registers five and fields four.
+
+```bash
+python -m pip install loopr-ranking
+python -c "from loopr.example_data import write_quickstart_dataset; write_quickstart_dataset('example')"
+loopr rank --matches example/matches.csv --participants example/participants.csv \
+  --appearances example/appearances.csv --now-ts 1703520800 --output rankings.csv
+```
+
+Open `rankings.csv`. You'll find Fern (player 6) in seventh place and Ada
+(player 1) in fifteenth. They played together for the Comets, then Fern
+joined the Foxes and faced Ada. Here's the same ranking in Python.
 
 ```pycon
 >>> import polars as pl
@@ -71,109 +83,100 @@ players across four tournaments, then look up the two former teammates.
 
 ```
 
-Each team registers five players and fields four. The `appearances` table
-records which four played each match. To try the same season from the
-command line, run these commands in an empty directory with the environment
-still active. The timestamp is the end of the example season.
+## Rank your league
+
+Replace the example files with CSV or Parquet tables. A team can change
+its name or roster between events. Keep the same integer `entity_id` for
+each player across the season.
+
+| File | One row per | Columns |
+| --- | --- | --- |
+| [matches.csv](examples/quickstart/matches.csv) | Decided match | `event_id`, `match_id`, `winner_id`, `loser_id` |
+| [participants.csv](examples/quickstart/participants.csv) | Registered player on a team at an event | `event_id`, `group_id`, `entity_id` |
+| [appearances.csv](examples/quickstart/appearances.csv) | Player who actually played in a match | `event_id`, `match_id`, `entity_id`, optional `group_id` |
+
+- **Teams** use `group_id`. The winner and loser IDs refer to those teams
+  within the event. If you redraw teams every round, give each new lineup
+  its own group ID.
+- **Substitutions** are recorded in `appearances`. Omit that file only when
+  every registered member played every match for the team.
+- **Dates** go in `completed_at` as Unix seconds. The matches table also
+  accepts `created_at` as a fallback and `walkover` for unplayed results.
+  For a historical ranking, filter out later games first. `now_ts` sets
+  the clock for decay and does not filter your data.
+
+For a league without substitutions, these two files are enough.
+
+```python
+import polars as pl
+from loopr import rank_entities
+
+matches = pl.read_csv("matches.csv")
+participants = pl.read_csv("participants.csv")
+rankings = rank_entities(matches, participants)
+rankings.write_csv("rankings.csv")
+```
+
+By default, LOOPR keeps the largest connected group of players and warns if others
+drop out. Set `component_policy="error"` to stop on a disconnected schedule.
+[Input examples and validation](docs/input-patterns.md) · [Ranking defaults](docs/defaults-and-recipes.md)
+
+## Installation
+
+For the example above, install `loopr-ranking` from PyPI and import `loopr`.
+**Use the GitHub checkout for the features below.** The published 0.0.1
+release predates the lineup model, schedule checks and Bradley–Terry helper.
 
 ```bash
-python -m loopr.example_data --output-dir example
-loopr rank \
-  --matches example/matches.csv \
-  --participants example/participants.csv \
-  --appearances example/appearances.csv \
-  --now-ts 1703520800 \
-  --output rankings.csv
+git clone https://github.com/cesaregarza/loopr.git
+cd loopr
+python -m venv .venv
+source .venv/bin/activate  # On Windows PowerShell, use .venv\Scripts\Activate.ps1
+python -m pip install .
+loopr --version
 ```
 
-If you installed release 0.0.1 from PyPI, generate the CSVs from Python before
-running the same `loopr rank` command:
+The checkout also supports `python -m loopr.example_data --output-dir example`.
 
-```python
-from loopr.example_data import write_quickstart_dataset
+## Choose a ranking method
 
-write_quickstart_dataset("example")
+- **PageRank** is the default. It uses who beat whom, match dates and event
+  strength to score each player. You can [measure the impact of removing one match](docs/analysis-and-diagnostics.md)
+  or request a separate `teammate_log_score` with `include_teammate_score=True`.
+  The extra score leaves `player_rank` unchanged.
+- **Whole lineups** use `rank_entities(..., method="lineup")` or
+  `loopr rank --method lineup`. Each match compares two lineups, with a
+  separate term for recurring squads. Players who always compete together
+  receive the same individual score. [Model and simulation results](docs/lineup-ranking.md)
+
+## Check a leaderboard before publishing it
+
+Run this after the Python quickstart to check whether the league is connected
+and how many matches distinguish Ada from Fern.
+
+```pycon
+>>> from loopr import LOOPREngine, assess_dataset_fit
+>>> report = assess_dataset_fit(matches, participants, appearances)
+>>> report.metrics["entity_graph_component_count"]
+1
+>>> engine = LOOPREngine(now_ts=matches["completed_at"].max())
+>>> board = engine.rank_entities(matches, participants, appearances=appearances)
+>>> engine.lineup_pair_support(1, 6).distinguishing_games
+17
+
 ```
 
-Open `rankings.csv` to see all 20 players in rank order. You can also invoke
-the command as `python -m loopr rank` with the same arguments.
-
-For your own league, use the following columns in each file.
-
-`matches.csv`
-
-| event_id | match_id | winner_id | loser_id | completed_at |
-| --- | --- | --- | --- | --- |
-| 1 | 10 | 100 | 200 | 1700000000 |
-| 1 | 11 | 100 | 300 | 1700003600 |
-| 1 | 12 | 300 | 200 | 1700007200 |
-
-`participants.csv`
-
-| event_id | group_id | entity_id |
-| --- | --- | --- |
-| 1 | 100 | 1 |
-| 1 | 100 | 2 |
-| 1 | 200 | 3 |
-| 1 | 200 | 4 |
-| 1 | 300 | 5 |
-| 1 | 300 | 6 |
-
-`appearances.csv` (optional)
-
-| event_id | match_id | entity_id | group_id |
-| --- | --- | --- | --- |
-| 1 | 10 | 1 | 100 |
-| 1 | 10 | 2 | 100 |
-| 1 | 10 | 3 | 200 |
-| 1 | 10 | 4 | 200 |
-
-If you omit `appearances`, `loopr` assumes the full event-level group roster
-participated in each result.
-
-The repository also includes the generated league CSVs in
-[`examples/quickstart/`](examples/quickstart/).
-
-## Individual scores for recurring lineups
-
-When players often compete with the same teammates, request a second score
-that uses their appearances in other lineups to help attribute team results.
-
-```python
-rankings = rank_entities(
-    matches, participants, appearances=appearances, include_teammate_score=True
-)
-individual_order = rankings.sort("teammate_log_score", descending=True)
-```
-
-The adjustment treats each base log score as an equal mix of the individual
-score and the average score of that player's lineups, weighted by the fitted
-match weights. Players with identical histories remain tied. The
-`player_rank` column and match-impact diagnostics use the original `score`.
-
-## Ranking from whole lineups
-
-Use `rank_entities(matches, participants, appearances=appearances, method="lineup")`
-or add `--method lineup` to the `loopr rank` command. Each match contributes one
-weighted comparison between the actual lineups. Recurring squads get a separate
-coefficient so their shared performance can be distinguished from individual
-strength. The output contains `player_rank`, `entity_id`, `score` and `exposure`.
-
-Use `engine.lineup_pair_support(player_a, player_b)` after either ranking method to see how much the recorded lineups distinguish the two players. [Reading an individual comparison](docs/lineup-ranking.md#how-much-evidence-separates-two-players)
-
-The default method is `pagerank`. Its match-impact diagnostics and optional
-`teammate_log_score` apply to PageRank scores. Both methods support the existing
-appearance overrides, time weighting and connected-component policies. On reserved
-simulations the lineup fit recovered individual skill more accurately, while team
-forecast accuracy varied with the schedule.
-[See the benchmark results and model specification.](docs/lineup-ranking.md)
+Try a pair near your invitation cutoff. A match counts when they opposed
+each other or only one played. Inspect `report.to_dataframe()` for gaps in
+the roster data. To check the whole list, [rebuild the top 20 from different
+sets of tournaments](docs/ranking-support.md).
 
 ## One-parameter Bradley–Terry forecasts
 
-Use the player log scores and the two expected rosters to calculate a pre-match
-margin. Each unrated roster slot contributes one unit of team strength, the same
-as a player with a neutral log score. The example compares two four-player
-lineups with one new player on each side.
+Use the player log scores from the Python quickstart and two expected rosters
+to calculate a pre-match margin. Each unrated roster slot contributes one
+unit of strength, the same as a player with a neutral log score. The example
+compares two four-player lineups with one new player on each side.
 
 ```pycon
 >>> from loopr import bt_matchup_margin
@@ -189,130 +192,22 @@ To forecast a win for side A, use `scipy.special.expit(alpha * margin)`. Fit the
 single slope `alpha` on an earlier set of games with the same roster convention.
 [Forecast experiments and calibration example](docs/bt-matchup-forecasts.md).
 
-## Recommended Defaults
-
-For most users, the right starting point is:
-
-- `rank_entities(...)`
-- default configuration
-- `appearances` included whenever available
-
-By default, `rank_entities(...)` keeps only the largest connected component of
-the resolved comparison graph. If the graph is disconnected, LOOPR warns and
-drops the smaller disconnected pieces before ranking. Use
-`component_policy="allow"` to keep all components anyway or
-`component_policy="error"` to fail fast instead.
-
-Treat the output as a ranking signal, not a calibrated probability-like score.
-Tune only after you have an external validation target or a clear operational
-reason. The deeper guidance lives in the repository docs under
-`docs/defaults-and-recipes.md` and `docs/validation-harness.md`.
-
-## Public Input Shape
-
-The main public path expects binary group-result inputs and returns
-individual/entity rankings.
-
-### Matches
-
-Required columns:
-
-- `event_id`
-- `match_id`
-- `winner_id`
-- `loser_id`
-
-Optional columns:
-
-- `completed_at`
-- `created_at`
-- `walkover`
-
-### Participants
-
-Required columns:
-
-- `event_id`
-- `group_id`
-- `entity_id`
-
-### Appearances
-
-Optional per-match participation data:
-
-- `event_id`
-- `match_id`
-- `entity_id`
-- optional `group_id`
-
-If `appearances` are present, `loopr` uses them to determine who actually
-played in a result instead of assuming the full roster participated.
-
-## Stable API
-
-- `rank_entities(...)` ranks players in one call. Use `loopr rank` from the command line.
-- `assess_dataset_fit(...)` checks participation data and connectivity.
-- `prepare_rank_inputs(...)` validates and normalizes the input tables.
-- `LOOPREngine` provides fitted state, diagnostics and leave-one-match-out analysis.
-  It is currently an alias for `ExposureLogOddsEngine`.
-- `ExposureLogOddsConfig` lets you override the defaults.
-
-The public API is neutral-schema-only. Inputs using the older
-`tournament` / `team` / `user` naming are not part of the supported public
-surface.
-
-## Engine Summary
-
-### `LOOPREngine` / `ExposureLogOddsEngine`
-
-The recommended default. It is volume-neutral, exposure-based, supports time
-decay and inactivity decay, and includes exact leave-one-match-out analysis.
-
-### `TickTockEngine`
-
-An iterative tournament-influence engine that alternates between entity rating
-updates and tournament-strength updates.
-
-### `TTLEngine`
-
-A hybrid flow that uses tick-tock tournament influence updates with a rating
-backend such as the log-odds backend.
-
 ## Documentation
 
-README is the general entrypoint. The advanced docs live in the repository
-under `docs/`, including:
-
-- `docs/README.md`: advanced docs index
-- `docs/input-patterns.md`: schema guidance and normalization
-- `docs/how-loopr-works.md`: technical walkthrough
-- `docs/mathematical-machinery.md`: equations and intuition
-- `docs/engines-and-configuration.md`: engine comparison and configuration
-- `docs/defaults-and-recipes.md`: starting setup and baseline recipes
-- `docs/validation-and-benchmarks.md`: evaluation guidance
-- `docs/validation-harness.md`: reusable validation contract
-- `docs/ablations.md`: ingredient-level comparison design
-- `docs/case-studies/README.md`: applied examples
-- `docs/analysis-and-diagnostics.md`: diagnostics and LOO analysis
-
-## Common Next Steps
-
-- Use `assess_dataset_fit(...)` before serious tuning when you want a quick read on appearance coverage, roster fallback risk, and participant/appearance alignment.
-  It is a heuristic suitability check for LOOPR's global-ranking assumptions,
-  not a guarantee of ranking quality and not merely a schema or runtime-validity check.
-  It also reports whether the resolved entity comparison graph is disconnected,
-  how much share mass sits outside the largest component, and whether ranking
-  the dataset as-is is a bad fit for LOOPR.
-- Use `prepare_rank_inputs(...)` when you want schema validation before ranking
-  or when debugging normalized inputs.
-- Pass `appearances` when match-level participation differs from the stored
-  roster.
-- Start with `rank_entities(...)` and the default config, then validate before
-  tuning; see `docs/defaults-and-recipes.md` in the repository.
+- [API and configuration](docs/engines-and-configuration.md) covers `LOOPREngine`
+  (an alias for `ExposureLogOddsEngine`), `ExposureLogOddsConfig`, `TickTockEngine`
+  and `TTLEngine`.
+- [Preparing input tables](docs/input-patterns.md) explains `prepare_rank_inputs(...)`
+  and the public column names.
+- [How LOOPR works](docs/how-loopr-works.md) walks through a fit.
+  [Equations](docs/mathematical-machinery.md) give the mathematical details.
+- [Case studies](docs/case-studies/README.md) and the
+  [validation guide](docs/validation-harness.md) show how to test your ranking
+  system against an independent measure.
 
 ## Development
 
-To test a source checkout, activate a virtual environment and run:
+Activate a virtual environment in the checkout to install the test dependencies.
 
 ```bash
 python -m pip install -e '.[dev]'
@@ -320,26 +215,17 @@ python -m pytest -q
 ```
 
 With `uv`, run `uv sync --extra dev` and `uv run pytest -q`.
-
-The codebase uses Polars, NumPy, and SciPy for the main compute path.
+LOOPR uses Polars, NumPy and SciPy.
 
 ### Docker build
 
-The wheel and sdist release path is also available through the multi-stage
-`Dockerfile`.
-
-Run tests and quickstart smoke inside Docker:
+Run the test target or build a wheel and source distribution locally.
 
 ```bash
 docker build --target test .
-```
-
-Build distributable artifacts into a local directory:
-
-```bash
 docker buildx build --target artifacts --output type=local,dest=dist .
 ```
 
 ## License
 
-Apache-2.0. See [LICENSE](LICENSE).
+[Apache 2.0](LICENSE).
