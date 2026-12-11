@@ -1,66 +1,152 @@
 # When to use LOOPR
 
-LOOPR answers an individual ranking question from team results. For example,
-after a season of pickup tournaments, which returning players performed well
-across different teams and opponents? Start with the default PageRank method
-in `rank_entities(...)` for this kind of leaderboard. It weights results by
-recency and tournament strength. If a casual event uses different rules,
-decide whether it belongs on the same leaderboard before fitting.
+Your weekly cup crowns a team champion, but your end-of-season event has
+20 individual invitations. How do you compare players who entered with a
+different squad every week? LOOPR follows their player IDs across lineups
+and ranks them using their teams' results.
+
+Start with the default PageRank method in `rank_entities(...)`. Rebuild the
+leaderboard after each event and serve the saved rankings between events.
+If a casual cup uses different rules, decide whether its results belong on
+the same leaderboard before fitting.
 
 ## Can the schedule distinguish the players?
 
-Suppose Ari and Bo enter every tournament together and play every match on the
-same side. Their records contain the same wins and losses against the same
-opponents. The results give them equal credit even if spectators can tell their
-contributions apart. If Ari later plays with a different squad, that squad's
-results add evidence about Ari. The comparison becomes more informative as
-both players face opponents connected to the rest of the field. The same logic
-applies to pickup basketball or any league where players switch sides across
-games and the organizer records who played.
+| Check your records | What to do |
+| --- | --- |
+| Can you follow a player between teams? | Use one `entity_id` per person across events, even when names change. |
+| Do the rosters show who played? | Event rosters work when everyone plays every match. For substitutions, supply per-match `appearances` so the reserve sitting out gets no credit for that match. |
+| Do regular teammates ever play apart? | Look for matches where just one played or where they faced each other. If squads always stay intact, rank the squads. |
+| Do the groups you want to compare overlap? | Look for shared opponents, players who move between groups or crossover events. Publish separate standings for disconnected pools. LOOPR keeps the largest connected component by default. |
+| Do the same players return often enough for your decision? | Rebuild the ranking from different sets of tournaments. For a top-20 invitation list, check how often the same 20 players qualify. |
 
-- **Track returning players.** Keep the same `entity_id` when a player changes
-  teams. A new lineup of known players carries individual match histories into
-  the next event. A debutant has no such history yet.
-- **Record who played.** Supply per-match `appearances` when teams use
-  substitutes. With only an event roster, LOOPR credits every registered
-  teammate for the match, including a reserve who sat it out. [Input tables and appearance overrides](input-patterns.md)
-- **Check that the pools overlap.** Use `assess_dataset_fit(...).to_dataframe()`
-  to inspect appearance coverage and connectivity. The default leaderboard
-  keeps the largest connected component. If two leagues have entirely separate
-  players and opponents, publish a ranking for each league. To see how far down
-  your leaderboard individual ranks stay reproducible, run the
-  [ranking support diagnostic](ranking-support.md).
+In the August 1, 2025 Splatoon snapshot, three players each had **191 series**
+on record. Two were always on the same side. Their records gave LOOPR zero
+games to tell them apart. Comparing the first player with the third gave
+**380 games** where they faced each other or only one played.
+[Match and roster data](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate)
 
-If some lineups recur and their players also compete apart, you can compare
-the default ranking with `method="lineup"`. It fits a shared term for a
-recurring squad alongside individual player scores. [Whole-lineup ranking](lineup-ranking.md)
+## Try the checks on a small league
 
-## Leaderboards, live ratings, and forecasts
+The [quickstart](../README.md#quick-start) follows Ada (ID 1) and Fern (ID 6).
+They play together in match 3 and on opposite sides in match 8. With the
+repository version installed, run this example in Python.
 
-For a tournament leaderboard, rebuild after results are final and serve that
-snapshot until the next event. Time a full rebuild on your own match history
-to see whether it fits your refresh schedule. For live matchmaking, an online
-rating such as OpenSkill can start from saved ratings and update only the
-players in the latest match. [Synthetic ranking benchmark](../benchmarks/benchmark_rank_entities.py)
+```pycon
+>>> from loopr import LOOPREngine, assess_dataset_fit
+>>> from loopr.example_data import build_quickstart_frames
+>>> league = build_quickstart_frames()
+>>> matches = league["matches"]
+>>> participants = league["participants"]
+>>> appearances = league["appearances"]
+>>> report = assess_dataset_fit(matches, participants, appearances)
+>>> report.metrics["entity_graph_component_count"]
+1
+>>> engine = LOOPREngine(now_ts=matches["completed_at"].max())
+>>> rankings = engine.rank_entities(matches, participants, appearances=appearances)
+>>> pair = engine.lineup_pair_support(1, 6)
+>>> pair.games_a, pair.games_b, pair.distinguishing_games
+(10, 10, 17)
 
-If the goal is to predict the winner, evaluate team forecasts on later matches.
-For each historical snapshot, filter the inputs to information available at
-the cutoff before fitting. `now_ts` sets the reference time for decay. Use the
-expected lineups and `bt_matchup_margin(...)`, fit the single Bradley–Terry
-slope on an earlier calibration period, and compare held-out log loss or Brier
-score with your baseline. [Forecasting with incomplete lineups](bt-matchup-forecasts.md)
+```
+
+Ada and Fern played ten matches apiece. Sixteen involved just one of them,
+one put them on opposing sides and one put them on the same side. Those
+17 matches apart help distinguish them. The shared result counts equally
+for both.
+
+To check your own league, replace the three example frames with your
+[input tables](input-patterns.md). Inspect `report.to_dataframe()` for
+roster gaps and disconnected groups. Then check pairs near your invitation
+cutoff. A connected league can still contain inseparable teammates. [Interpreting the pair diagnostic](lineup-ranking.md#how-much-evidence-separates-two-players)
+
+For a league-wide check, run the [ranking support diagnostic](ranking-support.md)
+with `--top-k 20` for the invitation example. In a separate January 2026
+Splatoon check, two leaderboards built from different halves of the events
+shared **67 of the top 100 players** on average. Set your tolerance for
+movement before choosing a cutoff. If the last few spots change hands
+frequently across splits, consider a qualifying round for those spots.
+
+## What happened when former teammates met?
+
+Suppose two former teammates face each other. Their ratings give them three
+units of strength and one unit respectively. Keep the other six players
+fixed. Would a forecast work as well if each former teammate got two units?
+What if they swapped ratings?
+
+We ran this test on **850 series across 174 Splatoon tournaments** from
+April through August 2025. Both ranking methods gave lower log loss with
+each player's own rating than with an equal split or a swap in all five
+months. Log loss penalizes confident mistakes more heavily. Lower is better.
+
+| Ranking method | Own ratings | Equal shares | Swapped ratings |
+| --- | ---: | ---: | ---: |
+| PageRank (default) | **0.58885** | 0.60515 | 0.62567 |
+| Whole lineup | **0.55735** | 0.58592 | 0.68161 |
+
+Compare the three forecasts within each row. Only the two former teammates'
+ratings change. Their individual ratings carried information about later
+results even after they joined different teams. These matches use registered
+rosters as a proxy for who played, so substitutions can affect the result.
+
+<details>
+<summary>How to repeat the former-teammate test</summary>
+
+Use `tournaments.parquet`, `players.parquet` and `resolved_matches.parquet`
+from the [published SendouQ archive](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate).
+This was an exploratory replay. The eligibility rules below define this
+sample. Choose criteria for your own league before inspecting its results.
+
+1. Use disjoint 4v4 rosters registered by event start. Keep series with
+   `timestamp_source="last_game_finished_at"` and a finish time at or
+   after the tournament start. At each UTC month boundary, train on events
+   whose last recorded series predates the boundary. Evaluate events that
+   start and finish within the month.
+2. Fit each method with the [180-day recipe](../benchmarks/ranking_support.py)
+   and `component_policy="allow"`. Set `now_ts` to the boundary after
+   filtering the input. Fit one [Bradley–Terry slope](bt-matchup-forecasts.md)
+   per method on 3,926 January–March 2025 series by minimizing mean log
+   loss over slopes from 0.1 to 10. Freeze it for April–August.
+3. Count opposing players with at least four earlier events each who teamed
+   up in at least two earlier events and on at least two distinct fours.
+   Check eligibility using only the history before the monthly cutoff.
+4. Convert log scores to strengths with `exp(score)`. Keep the pair's total
+   strength fixed when giving them equal shares or swapping them. Score
+   each change separately. Average losses within each series, then across
+   series, so every series has equal weight.
+
+There were 1,759 pair appearances covering 859 distinct pairs. Over 4,000
+paired resamples of whole tournaments, the 95% interval for the reduction
+in log loss relative to an equal split was 0.0122 to 0.0203 for PageRank
+and 0.0145 to 0.0433 for the lineup method. Players recur across events.
+
+</details>
 
 ## What peer votes tell us
 
-The November 2025 Sendou Plus peer vote in competitive Splatoon had 310 active
-player–tier entries with scores from both methods. Averaging the three tiers
-equally, LOOPR placed a passing candidate above a failing one **77.7%** of
-the time. OpenSkill's conservative rating (mean minus three standard
-deviations) did so **59.1%** of the time. Restricting comparisons to candidates
-with the same tier and nomination status gave **61.5%** and **49.3%**,
-respectively, with each eligible pair weighted equally. These figures measure agreement with the community's
-admission decisions in that round. [Published results for all methods](https://github.com/cesaregarza/sendouq_analysis/blob/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/tables/plus_methods.csv)
+A different test asks whether the ranking agrees with community judgments.
+In the November 2025 Sendou Plus round, 310 active player–tier entries had
+scores from both LOOPR and OpenSkill. For **3,500 pairs in the same tier
+with the same nomination status**, LOOPR ranked the passing candidate above
+the failing one **61.5%** of the time. OpenSkill's conservative rating
+(mean minus three standard deviations) did so **49.3%** of the time.
 
-For another competition, choose an individual ranking target that matters
-there, freeze both models before the evaluation, and compare them on the
-same players. [Validation guide](validation-harness.md)
+Comparing within tier regardless of nomination status and weighting the
+three tiers equally gave 77.7% and 59.1%, respectively. These results
+describe that round's admission decisions. The lower half of the leaderboard
+had too few candidates for a comparable check.
+[Published comparison](https://github.com/cesaregarza/sendouq_analysis/blob/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/tables/plus_methods.csv)
+· [Coverage by rank and activity](ranking-support.md)
+
+## Leaderboards, live ratings, and forecasts
+
+- **Season standings.** Start with PageRank. If squads recur and their
+  members also play apart, compare `method="lineup"`. It fits a separate
+  effect for each recurring lineup. [Whole-lineup ranking](lineup-ranking.md)
+- **Live matchmaking.** Time a full rebuild on your match history. An
+  online model such as OpenSkill can update just the players in the latest
+  match. [Runtime benchmark](../benchmarks/benchmark_rank_entities.py)
+- **Match forecasts.** Compare forecasts against your current method on the
+  same later matches using the expected lineups. Evaluate log loss or Brier
+  score. For an individual leaderboard, use a target such as independent
+  selections or later results after roster changes. [Validation guide](validation-harness.md)

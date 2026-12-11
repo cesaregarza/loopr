@@ -9,7 +9,7 @@ patterns, engine behavior, and analysis features.
 ## Guide
 
 - [When to use LOOPR](when-to-use-loopr.md)
-  - choosing an individual tournament leaderboard, checking roster coverage, and evaluating it against peer votes
+  - checking roster coverage, comparing former teammates and evaluating a leaderboard against peer votes
 - [input-patterns.md](input-patterns.md)
   - detailed schema guidance for `matches`, `participants`, and `appearances`
   - when to use `prepare_rank_inputs(...)`
