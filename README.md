@@ -108,8 +108,13 @@ smurfs nor guarantees a points refund. [See both outcomes in six games](docs/rec
 | Live team matchmaking with a per-player uncertainty estimate | **OpenSkill** |
 | A simple running rating for head-to-head players or intact teams | **Elo** |
 
-[Check your schedule](docs/when-to-use-loopr.md) before choosing an invitation
-cutoff. Disconnected pools need separate standings.
+In [665 Splatoon tournaments](docs/case-studies/splatoon-lineups.md),
+all 5,518 players were connected. Among players recorded in one tournament,
+**56.4%** had exactly the same match and side history as a teammate.
+Among players in two or more, **8.5%** did. Most matches used registered
+rosters, so substitutions may be missing. [Check your schedule](docs/when-to-use-loopr.md) with
+`loopr check --by-activity` before choosing an invitation cutoff.
+Disconnected pools need separate standings.
 
 ## How well does it work?
 

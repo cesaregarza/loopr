@@ -20,11 +20,10 @@ the same leaderboard before fitting.
 | Do the groups you want to compare overlap? | Look for shared opponents, players who move between groups or crossover events. Publish separate standings for disconnected pools. LOOPR keeps the largest connected component by default. |
 | Do the same players return often enough for your decision? | Rebuild the ranking from different sets of tournaments. For a top-20 invitation list, check how often the same 20 players qualify. |
 
-In the August 1, 2025 Splatoon snapshot, three players each had **191 series**
-on record. Two were always on the same side. Their records gave LOOPR zero
-games to tell them apart. Comparing the first player with the third gave
-**380 games** where they faced each other or only one played.
-[Match and roster data](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate)
+In the [Splatoon case study](case-studies/splatoon-lineups.md), every player
+was connected, yet almost one in four had the same match and side history
+as a teammate. Use `loopr check --by-activity` to see how often this happens
+among players who enter once and those who return.
 
 ## Find inseparable teammates
 
@@ -92,6 +91,11 @@ repository version installed, run this example in Python.
 >>> first = assess_dataset_fit(matches, participants, appearances, as_of=1700000001)
 >>> first.inseparable_groups
 ((1, 9, 13, 17), (2, 5, 14, 18))
+>>> early = assess_dataset_fit(
+...     matches, participants, appearances, as_of=1701144801, by_activity=True
+... )
+>>> early.activity.rows()
+[('1', 12, 5, 6), ('2+', 8, 0, 8), ('All', 20, 5, 14)]
 >>> engine = LOOPREngine(now_ts=matches["completed_at"].max())
 >>> rankings = engine.rank_entities(matches, participants, appearances=appearances)
 >>> pair = engine.lineup_pair_support(1, 6)
@@ -99,6 +103,11 @@ repository version installed, run this example in Python.
 (10, 10, 17)
 
 ```
+
+The early [activity table](reference.md#separation-by-activity) shows event
+count, players, players with zero matches apart, and players with just one
+or two apart. By the end of the simulated season all players had played
+apart from every teammate.
 
 Ada and Fern played ten matches apiece. Sixteen involved just one of them,
 one put them on opposing sides and one put them on the same side. Those

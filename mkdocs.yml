@@ -34,7 +34,8 @@ nav:
       - Inspect match impact: analysis-and-diagnostics.md
       - Choose settings: defaults-and-recipes.md
   - Evidence:
-      - Community comparisons: case-studies/README.md
+      - Case studies: case-studies/README.md
+      - Splatoon and roster mixing: case-studies/splatoon-lineups.md
       - Splatoon and Sendou Plus: case-studies/sendou-plus.md
       - Rocket League: case-studies/rocket-league.md
       - Simulations and lineup rankings: lineup-ranking.md

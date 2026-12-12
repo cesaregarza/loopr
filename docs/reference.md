@@ -46,6 +46,24 @@ names from a single CSV or IDs from event tables. These groups describe
 the recorded lineups. Equal scores alone never trigger this warning.
 [Try a two-game example](when-to-use-loopr.md#find-inseparable-teammates)
 
+### Separation by activity
+
+Add `--by-activity` to `loopr check` or pass `by_activity=True` to
+`assess_dataset_fit`. The optional `report.activity` DataFrame contains
+`events` (`1`, `2+`, `All`), `players`, `inseparable` and `one_or_two_apart`.
+It is `None` if the option is off or no competitive match resolves.
+
+For each player, count the matches they played apart from each teammate.
+An opposing matchup counts once, as does a match where only one played.
+The fewest such matches determines the player's column. Players with
+no teammates count only in the total. Counts use the entire history
+through the selected cutoff, excluding matches at the cutoff itself.
+The breakdown leaves scores, overall status and exit codes unchanged.
+
+Use event tables for comparisons across tournaments. A single CSV of
+winners and losers counts as one event even if games span multiple dates.
+[Aggregate results and a simulated example](case-studies/splatoon-lineups.md)
+
 ### Ranking options
 
 - `method="pagerank"` uses [win and loss graphs](how-loopr-works.md). Try

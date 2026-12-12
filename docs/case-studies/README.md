@@ -1,10 +1,12 @@
 # Case studies
 
-These studies compare player rankings with community judgments. Neither
-ranking system used votes to fit its scores.
+Start with the schedule. Can it distinguish players who usually team up?
+The voting studies then compare rankings with independent community judgments.
+Neither ranking system used votes to fit its scores.
 
 | Community | Question | Read the results |
 | --- | --- | --- |
+| Splatoon (4v4) | How often did teammates play apart across 665 tournaments? | [Roster mixing and individual credit](splatoon-lineups.md) |
 | Rocket League (3v3) | Did the ranking agree with fans about the order of players within a region? | [Regional and global player polls](rocket-league.md) |
 | Splatoon (4v4) | Did a higher rating identify the player who passed a peer vote? | [November 2025 matched comparisons](../when-to-use-loopr.md#what-peer-votes-tell-us) and [the original Sendou Plus analysis](sendou-plus.md) |
 
