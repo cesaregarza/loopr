@@ -71,6 +71,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "check", help="Check whether results can distinguish individual players."
     )
     check.add_argument(
+        "--by-activity",
+        action="store_true",
+        help="Break down teammate separation by the number of events played.",
+    )
+    check.add_argument(
         "--show-groups",
         action="store_true",
         help="List teammates who always appeared on the same side.",
@@ -149,6 +154,18 @@ def _print_suitability(
         print(
             "Excluded players are outside the main group before decay and event weighting."
         )
+    if report.activity is not None:
+        print("\nFewest matches apart from a teammate")
+        if names is not None:
+            print("Single-file input counts as one event, even across dates.")
+        print(f"  {'Events':<8} {'Players':>9} {'0 apart':>17} {'1-2 apart':>17}")
+        only_one_band = 0 in report.activity["players"]
+        for label, total, zero, few in report.activity.iter_rows():
+            if not total or (label == "All" and only_one_band):
+                continue
+            exact = f"{zero:,} ({zero / total:.1%})"
+            near = f"{few:,} ({few / total:.1%})"
+            print(f"  {label:<8} {total:>9,} {exact:>17} {near:>17}")
     if report.inseparable_groups:
         if show_groups:
             labels = dict(names.iter_rows()) if names is not None else {}
@@ -161,9 +178,18 @@ def _print_suitability(
 
 
 def _check(
-    matches, participants, appearances, *, show_groups: bool, names=None, as_of=None
+    matches,
+    participants,
+    appearances,
+    *,
+    show_groups: bool,
+    by_activity: bool,
+    names=None,
+    as_of=None,
 ) -> int:
-    report = assess_dataset_fit(matches, participants, appearances, as_of=as_of)
+    report = assess_dataset_fit(
+        matches, participants, appearances, as_of=as_of, by_activity=by_activity
+    )
     print(report.overall_status)
     _print_suitability(report, show_groups, names)
     for item in report.checks:
@@ -207,6 +233,7 @@ def _run(args: argparse.Namespace) -> int:
                 tables.participants,
                 tables.appearances,
                 show_groups=args.show_groups,
+                by_activity=args.by_activity,
                 names=tables.names,
             )
         board = tables.rank(
@@ -227,6 +254,7 @@ def _run(args: argparse.Namespace) -> int:
                 appearances,
                 as_of=args.as_of,
                 show_groups=args.show_groups,
+                by_activity=args.by_activity,
             )
         board = rank_entities(
             matches,

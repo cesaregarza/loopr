@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import combinations
 from statistics import median
 from typing import Any
 
@@ -39,6 +40,7 @@ class DatasetFitReport:
     checks: tuple[DatasetFitCheck, ...]
     metrics: dict[str, Any]
     inseparable_groups: tuple[tuple[int, ...], ...] = ()
+    activity: pl.DataFrame | None = None
 
     def to_dataframe(self) -> pl.DataFrame:
         """Render checks into a compact tabular report."""
@@ -190,18 +192,62 @@ def _lineup_summary(
     return len(lineups), typical, tuple(sorted(groups))
 
 
+def _activity_summary(
+    matches: pl.DataFrame, groups: tuple[tuple[int, ...], ...]
+) -> pl.DataFrame:
+    """Count players by event participation and fewest games apart from a teammate."""
+    events: dict[int, set[int]] = defaultdict(set)
+    played: dict[int, set[int]] = defaultdict(set)
+    together: Counter[tuple[int, int]] = Counter()
+    # A row identifies a resolved match even when events reuse match IDs.
+    rows = matches.select("tournament_id", "winners", "losers").iter_rows()
+    for game, (event, winners, losers) in enumerate(rows):
+        for side in (winners, losers):
+            lineup = sorted(set(side))
+            for player in lineup:
+                events[player].add(event)
+                played[player].add(game)
+            together.update(combinations(lineup, 2))
+
+    inseparable = {player for group in groups for player in group}
+    close = set()
+    for (a, b), shared in together.items():
+        # Skip pairs whose more active player already has too many games apart.
+        if max(len(played[a]), len(played[b])) > shared + 2:
+            continue
+        # The union counts a head-to-head game once, just like a solo appearance.
+        if len(played[a] | played[b]) - shared <= 2:
+            close.update((a, b))
+    close.difference_update(inseparable)
+
+    everyone = set(events)
+    once = {p for p, ids in events.items() if len(ids) == 1}
+    cohorts = (("1", once), ("2+", everyone - once), ("All", everyone))
+    return pl.DataFrame(
+        [
+            (label, len(ids), len(inseparable & ids), len(close & ids))
+            for label, ids in cohorts
+        ],
+        schema=["events", "players", "inseparable", "one_or_two_apart"],
+        orient="row",
+    )
+
+
 def assess_dataset_fit(
     matches: pl.DataFrame,
     participants: pl.DataFrame,
     appearances: pl.DataFrame | None = None,
     *,
     as_of: float | str | None = None,
+    by_activity: bool = False,
 ) -> DatasetFitReport:
     """Check roster coverage, connectivity and individual separation before fitting.
 
     The summary covers resolved competitive matches in every component,
     before decay and tournament weighting. Each inseparable group lists
     players who always appeared on the same side whenever any of them played.
+    Set by_activity=True for aggregate counts by tournament participation.
+    The activity table is None when omitted or no competitive games resolve.
     """
     prepared = prepare_rank_inputs(matches, participants, appearances, as_of=as_of)
     competitive_matches = _competitive_matches(prepared.matches)
@@ -209,6 +255,7 @@ def assess_dataset_fit(
     multi_team_entities = _multi_team_entities(prepared.participants)
 
     inseparable_groups: tuple[tuple[int, ...], ...] = ()
+    activity = None
     metrics: dict[str, Any] = {
         "player_count": 0,
         "resolved_match_count": 0,
@@ -543,6 +590,8 @@ def assess_dataset_fit(
         games = resolved_matches.matches
         connectivity_report = analyze_match_connectivity(games)
         lineup_count, typical, inseparable_groups = _lineup_summary(games)
+        if by_activity and not games.is_empty():
+            activity = _activity_summary(games, inseparable_groups)
         inseparable_count = sum(map(len, inseparable_groups))
         graph_metrics = {
             "player_count": connectivity_report.total_entity_count,
@@ -650,4 +699,5 @@ def assess_dataset_fit(
         checks=tuple(checks),
         metrics=metrics,
         inseparable_groups=inseparable_groups,
+        activity=activity,
     )
