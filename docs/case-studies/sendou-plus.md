@@ -1,11 +1,9 @@
 # Sendou Plus
 
-This case study adapts a real validation report from the SendouQ analysis
-project into a compact `loopr` example.
-
-It is intentionally domain-specific. The point is not that every `loopr`
-deployment will look like this, but that this is one concrete example of how
-the library was evaluated against an external human signal.
+This page summarizes the original SendouQ analysis. For the two AUC figures
+in the project README, see the [November 2025 comparison](../when-to-use-loopr.md#what-peer-votes-tell-us).
+It compares both methods on the same rated candidates and also reports pairs
+matched on nomination status. Keep the results of the two analyses separate.
 
 ## Context
 

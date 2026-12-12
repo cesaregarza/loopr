@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict
 from dataclasses import dataclass
+from itertools import combinations
+from statistics import median
 from typing import Any
 
 import polars as pl
 
-from loopr.core.connectivity import analyze_graph_connectivity
+from loopr.core.connectivity import analyze_match_connectivity
 from loopr.core.preparation import (
-    prepare_graph_inputs,
     prepare_weighted_matches,
     resolve_match_participants,
 )
@@ -37,6 +39,40 @@ class DatasetFitReport:
     overall_status: str
     checks: tuple[DatasetFitCheck, ...]
     metrics: dict[str, Any]
+    inseparable_groups: tuple[tuple[int, ...], ...] = ()
+    activity: pl.DataFrame | None = None
+
+    def to_summary_dict(self) -> dict[str, Any]:
+        """Return aggregate results without identifiers or diagnostic examples."""
+        # Select safe fields explicitly. Diagnostics can include sample rows,
+        # and the full report also contains the members of every inseparable group.
+        fields = (
+            "player_count",
+            "resolved_match_count",
+            "unique_lineup_count",
+            "median_teammates",
+            "inseparable_player_count",
+            "excluded_player_count",
+            "entity_graph_component_count",
+            "entity_graph_largest_component_size",
+            "entity_graph_largest_component_fraction",
+            "appearance_match_coverage",
+            "resolvable_match_fraction",
+        )
+        metrics = {key: self.metrics.get(key) for key in fields}
+        metrics["inseparable_group_count"] = len(self.inseparable_groups)
+        return {
+            "overall_status": self.overall_status,
+            "checks": {check.name: check.status for check in self.checks},
+            "metrics": metrics,
+            "activity": (
+                self.activity.select(
+                    "events", "players", "inseparable", "one_or_two_apart"
+                ).to_dicts()
+                if self.activity is not None
+                else None
+            ),
+        }
 
     def to_dataframe(self) -> pl.DataFrame:
         """Render checks into a compact tabular report."""
@@ -151,18 +187,114 @@ def _match_team_coverage(
     return covered_match_teams.height / match_teams.height
 
 
+def _lineup_summary(
+    matches: pl.DataFrame,
+) -> tuple[int, float | None, tuple[tuple[int, ...], ...]]:
+    """Find players with identical same-side histories, without testing every pair."""
+    # Two players always appeared together if and only if the same distinct
+    # lineups contain them. Repeating a lineup adds no separation evidence.
+    lineups = list(
+        {
+            frozenset(side)
+            for game in matches.select("winners", "losers").iter_rows()
+            for side in game
+        }
+    )
+    memberships: dict[int, list[int]] = defaultdict(list)
+    for index, lineup in enumerate(lineups):
+        for player in lineup:
+            memberships[player].append(index)
+
+    by_history: dict[tuple[int, ...], list[int]] = defaultdict(list)
+    for player, indices in memberships.items():
+        by_history[tuple(indices)].append(player)
+
+    teammate_counts = []
+    groups = []
+    for indices, players in by_history.items():
+        # The union also contains the player. Weight the median by players,
+        # even when several share the same history.
+        members = set()
+        for index in indices:
+            members.update(lineups[index])
+        teammate_counts.extend([len(members) - 1] * len(players))
+        if len(players) > 1:
+            groups.append(tuple(sorted(players)))
+    typical = median(teammate_counts) if teammate_counts else None
+    return len(lineups), typical, tuple(sorted(groups))
+
+
+def _activity_summary(
+    matches: pl.DataFrame, groups: tuple[tuple[int, ...], ...]
+) -> pl.DataFrame:
+    """Count players by event participation and fewest games apart from a teammate."""
+    events: dict[int, set[int]] = defaultdict(set)
+    played: dict[int, set[int]] = defaultdict(set)
+    together: Counter[tuple[int, int]] = Counter()
+    # A row identifies a resolved match even when events reuse match IDs.
+    rows = matches.select("tournament_id", "winners", "losers").iter_rows()
+    for game, (event, winners, losers) in enumerate(rows):
+        for side in (winners, losers):
+            lineup = sorted(set(side))
+            for player in lineup:
+                events[player].add(event)
+                played[player].add(game)
+            together.update(combinations(lineup, 2))
+
+    inseparable = {player for group in groups for player in group}
+    close = set()
+    for (a, b), shared in together.items():
+        # Skip pairs whose more active player already has too many games apart.
+        if max(len(played[a]), len(played[b])) > shared + 2:
+            continue
+        # The union counts a head-to-head game once, just like a solo appearance.
+        if len(played[a] | played[b]) - shared <= 2:
+            close.update((a, b))
+    close.difference_update(inseparable)
+
+    everyone = set(events)
+    once = {p for p, ids in events.items() if len(ids) == 1}
+    cohorts = (("1", once), ("2+", everyone - once), ("All", everyone))
+    return pl.DataFrame(
+        [
+            (label, len(ids), len(inseparable & ids), len(close & ids))
+            for label, ids in cohorts
+        ],
+        schema=["events", "players", "inseparable", "one_or_two_apart"],
+        orient="row",
+    )
+
+
 def assess_dataset_fit(
     matches: pl.DataFrame,
     participants: pl.DataFrame,
     appearances: pl.DataFrame | None = None,
+    *,
+    as_of: float | str | None = None,
+    by_activity: bool = False,
 ) -> DatasetFitReport:
-    """Assess whether a dataset matches LOOPR's main modeling assumptions."""
-    prepared = prepare_rank_inputs(matches, participants, appearances)
+    """Check roster coverage, connectivity and individual separation before fitting.
+
+    The summary covers resolved competitive matches in every component,
+    before decay and tournament weighting. Each inseparable group lists
+    players who always appeared on the same side whenever any of them played.
+    Set by_activity=True for aggregate counts by tournament participation.
+    The activity table is None when omitted or no competitive games resolve.
+    """
+    prepared = prepare_rank_inputs(matches, participants, appearances, as_of=as_of)
     competitive_matches = _competitive_matches(prepared.matches)
     roster_sizes = _roster_sizes(prepared.participants)
     multi_team_entities = _multi_team_entities(prepared.participants)
 
+    inseparable_groups: tuple[tuple[int, ...], ...] = ()
+    activity = None
     metrics: dict[str, Any] = {
+        "player_count": 0,
+        "resolved_match_count": 0,
+        "unique_lineup_count": 0,
+        "median_teammates": None,
+        "inseparable_player_count": 0,
+        "excluded_player_count": 0,
         "total_matches": prepared.matches.height,
         "competitive_matches": competitive_matches.height,
         "participant_rows": prepared.participants.height,
@@ -487,9 +619,22 @@ def assess_dataset_fit(
             appearances=grouped_appearances_for_connectivity,
             include_share=True,
         )
-        connectivity_graph = prepare_graph_inputs(resolved_matches)
-        connectivity_report = analyze_graph_connectivity(connectivity_graph)
+        games = resolved_matches.matches
+        connectivity_report = analyze_match_connectivity(games)
+        lineup_count, typical, inseparable_groups = _lineup_summary(games)
+        if by_activity and not games.is_empty():
+            activity = _activity_summary(games, inseparable_groups)
+        inseparable_count = sum(map(len, inseparable_groups))
         graph_metrics = {
+            "player_count": connectivity_report.total_entity_count,
+            "resolved_match_count": games.height,
+            "unique_lineup_count": lineup_count,
+            "median_teammates": typical,
+            "inseparable_player_count": inseparable_count,
+            "excluded_player_count": (
+                connectivity_report.total_entity_count
+                - connectivity_report.largest_component_entity_count
+            ),
             "entity_graph_component_count": connectivity_report.component_count,
             "entity_graph_largest_component_size": (
                 connectivity_report.largest_component_entity_count
@@ -557,6 +702,22 @@ def assess_dataset_fit(
                 )
             )
 
+        if not games.is_empty():
+            checks.append(
+                DatasetFitCheck(
+                    "individual_separation",
+                    WARN if inseparable_count else PASS,
+                    (
+                        "Some teammates always played together. These results cannot "
+                        "distinguish players within each group. Rank them together "
+                        "or collect games where they play apart."
+                        if inseparable_count
+                        else "No two players have identical match and side histories."
+                    ),
+                    inseparable_count,
+                )
+            )
+
     statuses = {check.status for check in checks}
     if FAIL in statuses:
         overall_status = "poor_fit"
@@ -569,4 +730,6 @@ def assess_dataset_fit(
         overall_status=overall_status,
         checks=tuple(checks),
         metrics=metrics,
+        inseparable_groups=inseparable_groups,
+        activity=activity,
     )

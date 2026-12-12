@@ -36,7 +36,7 @@ class Clock:
         Returns:
             Current timestamp in seconds since epoch.
         """
-        return self.now_timestamp or time.time()
+        return self.now_timestamp if self.now_timestamp is not None else time.time()
 
     def days_ago(self, days: float) -> float:
         """Get timestamp for N days ago.

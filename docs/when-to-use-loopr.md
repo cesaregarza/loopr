@@ -5,8 +5,8 @@ Your weekly cup crowns a team champion, but your end-of-season event has
 different squad every week? LOOPR follows their player IDs across lineups
 and ranks them using their teams' results.
 
-Start with the default PageRank method in `rank_entities(...)`. Rebuild the
-leaderboard after each event and serve the saved rankings between events.
+Start with PageRank. Each update recomputes the entire supplied history.
+Rebuild the leaderboard after each event and serve the saved rankings between events.
 If a casual cup uses different rules, decide whether its results belong on
 the same leaderboard before fitting.
 
@@ -20,15 +20,59 @@ the same leaderboard before fitting.
 | Do the groups you want to compare overlap? | Look for shared opponents, players who move between groups or crossover events. Publish separate standings for disconnected pools. LOOPR keeps the largest connected component by default. |
 | Do the same players return often enough for your decision? | Rebuild the ranking from different sets of tournaments. For a top-20 invitation list, check how often the same 20 players qualify. |
 
-In the August 1, 2025 Splatoon snapshot, three players each had **191 series**
-on record. Two were always on the same side. Their records gave LOOPR zero
-games to tell them apart. Comparing the first player with the third gave
-**380 games** where they faced each other or only one played.
-[Match and roster data](https://github.com/cesaregarza/sendouq_analysis/tree/f0656220fcd8c3db61c9f7cad408b0d5a1be92a3/analysis/part1/output/intermediate)
+In the [Splatoon case study](case-studies/splatoon-lineups.md), every player
+was connected, yet almost one in four had the same match and side history
+as a teammate. Use `loopr check --by-activity` to see how often this happens
+among players who enter once and those who return.
+
+## Find inseparable teammates
+
+A connected schedule can still give two players exactly the same record.
+Save these two games as `matches.csv`.
+
+```csv
+date,winners,losers
+2025-06-01,Alice|Bob,Charlie|Dave
+2025-06-02,Alice|Charlie,Bob|Dave
+```
+
+```bash
+loopr check matches.csv --as-of 2025-06-02 --show-groups
+loopr check matches.csv --show-groups
+```
+
+The first command stops before June 2. All four players are connected,
+but the only result gives Alice and Bob identical credit. The same goes
+for Charlie and Dave. The report begins with `usable_with_caution`.
+
+```text
+Individual ranking suitability
+  Players                            4
+  Matches                            1
+  Connected players         4 (100.0%)
+  Unique lineups                     2
+  Median teammates                   1
+  Inseparable players                4
+  Inseparable groups                 2
+  Excluded players                   0
+
+Inseparable groups
+  'Alice', 'Bob'
+  'Charlie', 'Dave'
+```
+
+The second command includes the rematch. Alice and Bob faced each other,
+as did Charlie and Dave. The report now finds four distinct lineups and
+zero inseparable players. One game apart resolves the identical histories.
+You still need more evidence to make a close selection confidently.
+
+The check uses the players recorded on each side. A missing side falls
+back to its registered roster, which can hide substitutions. Check
+appearance coverage before interpreting a warning. [Report fields](reference.md#individual-ranking-suitability)
 
 ## Try the checks on a small league
 
-The [quickstart](../README.md#quick-start) follows Ada (ID 1) and Fern (ID 6).
+The [quickstart](getting-started.md#rank-a-tournament) follows Ada (ID 1) and Fern (ID 6).
 They play together in match 3 and on opposite sides in match 8. With the
 repository version installed, run this example in Python.
 
@@ -42,6 +86,16 @@ repository version installed, run this example in Python.
 >>> report = assess_dataset_fit(matches, participants, appearances)
 >>> report.metrics["entity_graph_component_count"]
 1
+>>> report.metrics["unique_lineup_count"], report.inseparable_groups
+(45, ())
+>>> first = assess_dataset_fit(matches, participants, appearances, as_of=1700000001)
+>>> first.inseparable_groups
+((1, 9, 13, 17), (2, 5, 14, 18))
+>>> early = assess_dataset_fit(
+...     matches, participants, appearances, as_of=1701144801, by_activity=True
+... )
+>>> early.activity.rows()
+[('1', 12, 5, 6), ('2+', 8, 0, 8), ('All', 20, 5, 14)]
 >>> engine = LOOPREngine(now_ts=matches["completed_at"].max())
 >>> rankings = engine.rank_entities(matches, participants, appearances=appearances)
 >>> pair = engine.lineup_pair_support(1, 6)
@@ -49,6 +103,11 @@ repository version installed, run this example in Python.
 (10, 10, 17)
 
 ```
+
+The early [activity table](reference.md#separation-by-activity) shows event
+count, players, players with zero matches apart, and players with just one
+or two apart. By the end of the simulated season all players had played
+apart from every teammate.
 
 Ada and Fern played ten matches apiece. Sixteen involved just one of them,
 one put them on opposing sides and one put them on the same side. Those
@@ -89,7 +148,7 @@ ratings change. Their individual ratings carried information about later
 results even after they joined different teams. These matches use registered
 rosters as a proxy for who played, so substitutions can affect the result.
 
-<details>
+<details markdown="1">
 <summary>How to repeat the former-teammate test</summary>
 
 Use `tournaments.parquet`, `players.parquet` and `resolved_matches.parquet`
@@ -102,7 +161,7 @@ sample. Choose criteria for your own league before inspecting its results.
    after the tournament start. At each UTC month boundary, train on events
    whose last recorded series predates the boundary. Evaluate events that
    start and finish within the month.
-2. Fit each method with the [180-day recipe](../benchmarks/ranking_support.py)
+2. Fit each method with the [180-day recipe](https://github.com/cesaregarza/loopr/blob/main/benchmarks/ranking_support.py)
    and `component_policy="allow"`. Set `now_ts` to the boundary after
    filtering the input. Fit one [Bradley–Terry slope](bt-matchup-forecasts.md)
    per method on 3,926 January–March 2025 series by minimizing mean log
@@ -140,12 +199,20 @@ had too few candidates for a comparable check.
 
 ## Leaderboards, live ratings, and forecasts
 
+A rebuild can be much more expensive than a single incremental update.
+It also lets later wins change the strength attributed to earlier opponents.
+[Try a six-game example](recipes.md#why-an-idle-players-score-can-change)
+where an idle player's score moves in either direction. The fast routines
+for measuring one match's impact apply to an existing fit. They do not
+turn the leaderboard into an online rating system.
+
 - **Season standings.** Start with PageRank. If squads recur and their
   members also play apart, compare `method="lineup"`. It fits a separate
   effect for each recurring lineup. [Whole-lineup ranking](lineup-ranking.md)
 - **Live matchmaking.** Time a full rebuild on your match history. An
   online model such as OpenSkill can update just the players in the latest
-  match. [Runtime benchmark](../benchmarks/benchmark_rank_entities.py)
+  match. Elo is a simpler option for intact teams or head-to-head games.
+  [Runtime benchmark](https://github.com/cesaregarza/loopr/blob/main/benchmarks/benchmark_rank_entities.py)
 - **Match forecasts.** Compare forecasts against your current method on the
   same later matches using the expected lineups. Evaluate log loss or Brier
   score. For an individual leaderboard, use a target such as independent

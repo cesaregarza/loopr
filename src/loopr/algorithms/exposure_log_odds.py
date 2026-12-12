@@ -8,6 +8,7 @@ import numpy as np
 import polars as pl
 import scipy.sparse as sp
 
+from loopr._snapshot import timestamp
 from loopr.algorithms._log_odds_common import (
     last_activity_from_metrics,
     reporting_exposure,
@@ -72,7 +73,14 @@ class ExposureLogOddsEngine:
         *,
         now_ts: float | None = None,
         clock: Clock | None = None,
+        as_of: float | str | None = None,
     ) -> None:
+        if as_of is not None and (clock is not None or now_ts is not None):
+            raise ValueError("as_of sets the decay clock. Omit now_ts and clock.")
+        self._as_of = None if as_of is None else timestamp(as_of)
+        if self._as_of is not None:
+            now_ts = self._as_of
+        self._board: pl.DataFrame | None = None
         self.config = config or ExposureLogOddsConfig()
         self.logger = get_logger(self.__class__.__name__)
 
@@ -447,7 +455,7 @@ class ExposureLogOddsEngine:
                 }
             )
             .filter(pl.Series("active", mask))
-            .sort("score", descending=True)
+            .sort(["score", "id"], descending=[True, False])
             .with_row_index("player_rank", offset=1)
             .with_columns(pl.col("player_rank").cast(pl.Int64))
         )
@@ -491,9 +499,19 @@ class ExposureLogOddsEngine:
         component_policy: str = COMPONENT_POLICY_KEEP_LARGEST,
         include_teammate_score: bool = False,
         method: str = "pagerank",
+        tie_method: str = "min",
     ) -> pl.DataFrame:
-        """Rank entities using PageRank or a regularized fit of whole lineups."""
-        inputs = prepare_rank_inputs(matches, participants, appearances)
+        """Rank entities. Equal scores share a rank unless tie_method is ordinal."""
+        self._board = None
+        self._replace_loo_inputs()
+        self.last_result = None
+        self.last_connectivity_report = None
+        self.last_stage_timings = None
+        if tie_method not in ("min", "ordinal"):
+            raise ValueError("tie_method must be 'min' or 'ordinal'.")
+        inputs = prepare_rank_inputs(
+            matches, participants, appearances, as_of=self._as_of
+        )
         result = self._rank_internal(
             inputs.matches,
             inputs.participants,
@@ -518,7 +536,64 @@ class ExposureLogOddsEngine:
                     pl.Series("teammate_log_score", [], dtype=pl.Float64)
                 )
             return result
-        return result.rename({"id": "entity_id"})
+        if tie_method == "min":
+            result = result.with_columns(
+                pl.col("score")
+                .rank("min", descending=True)
+                .cast(pl.Int64)
+                .alias("player_rank")
+            )
+        self._board = result.rename({"id": "entity_id"})
+        return self._board.clone()
+
+    def _player_row(self, entity_id: int) -> dict[str, Any]:
+        if self._board is None:
+            raise ValueError("Call rank_entities() on a nonempty history first.")
+        row = self._board.filter(pl.col("entity_id") == entity_id)
+        if row.is_empty():
+            raise ValueError(f"Player {entity_id} is absent from the leaderboard.")
+        return row.row(0, named=True)
+
+    def explain_player(self, entity_id: int, *, impacts: int = 0) -> dict[str, Any]:
+        """Return the player's score components and record in the last fitted schedule.
+
+        A positive impacts limit also runs PageRank leave-one-match-out analysis.
+        The default summary does not prepare solvers or rerank the league.
+        """
+        row = self._player_row(entity_id)
+        if type(impacts) is not int or impacts < 0:
+            raise ValueError("impacts must be a nonnegative integer.")
+        matches = self._converted_matches_df
+        assert matches is not None
+        wins = pl.col("winners").list.contains(entity_id)
+        losses = pl.col("losers").list.contains(entity_id)
+        played = matches.filter(wins | losses)
+        record = played.select(
+            pl.len().alias("matches"),
+            wins.sum().alias("wins"),
+            losses.sum().alias("losses"),
+            pl.col("tournament_id").n_unique().alias("events"),
+            pl.col("ts").max().alias("last_played"),
+        )
+        row.update(record.row(0, named=True))
+        if impacts:
+            row["impacts"] = self.analyze_entity_matches(entity_id, limit=impacts)
+        return row
+
+    def compare_players(self, entity_a: int, entity_b: int) -> dict[str, Any]:
+        """Return two ranking rows, signed score gap and lineup evidence.
+
+        Omit the gap when no positive-weight path or no games distinguish them.
+        """
+        a, b = self._player_row(entity_a), self._player_row(entity_b)
+        support = self.lineup_pair_support(entity_a, entity_b)
+        comparable = support.same_component and support.distinguishing_games > 0
+        return {
+            "a": a,
+            "b": b,
+            "score_gap": a["score"] - b["score"] if comparable else None,
+            "support": support,
+        }
 
     def lineup_pair_support(self, entity_a: int, entity_b: int) -> LineupPairSupport:
         """Measure evidence for a pair's lineup coefficient difference in the last fit.

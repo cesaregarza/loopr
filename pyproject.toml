@@ -5,7 +5,8 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "loopr-ranking"
 dynamic = ["version"]
-description = "Domain-agnostic LOOPR ranking engine library"
+description = "Rank individual players from team results across changing rosters and tournaments"
+keywords = ["player rankings", "team sports", "esports", "leaderboard", "pagerank", "tournaments"]
 readme = "README.md"
 requires-python = ">=3.10"
 license = "Apache-2.0"
@@ -42,6 +43,7 @@ dev = [
     "pytest>=8.0",
     "twine>=6.0",
 ]
+docs = ["mkdocs>=1.6,<2", "mkdocs-material>=9.5,<10"]
 accel = ["numba>=0.60"]
 
 [project.scripts]

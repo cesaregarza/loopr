@@ -18,6 +18,8 @@ def rank_entities(
     config: ExposureLogOddsConfig | None = None,
     now_ts: float | None = None,
     clock: Clock | None = None,
+    as_of: float | str | None = None,
+    tie_method: str = "min",
     tournament_influence: dict[int, float] | None = None,
     component_policy: str = "keep_largest",
     include_teammate_score: bool = False,
@@ -33,11 +35,16 @@ def rank_entities(
     With `method="lineup"`, fit whole-lineup contrasts and return
     `player_rank`, `entity_id`, `score` and `exposure`.
 
+    `as_of` takes a UTC date or Unix seconds. It excludes matches at or after
+    that instant and sets the decay clock. `now_ts` alone never filters.
+    Equal scores share the best rank by default. For sequential row numbers
+    pass `tie_method="ordinal"`.
+
     Use `LOOPREngine` directly when you need engine state, diagnostics, or
     leave-one-match-out analysis after ranking.
     """
 
-    engine = LOOPREngine(config=config, now_ts=now_ts, clock=clock)
+    engine = LOOPREngine(config=config, now_ts=now_ts, clock=clock, as_of=as_of)
     rankings = engine.rank_entities(
         matches,
         participants,
@@ -46,6 +53,7 @@ def rank_entities(
         component_policy=component_policy,
         include_teammate_score=include_teammate_score,
         method=method,
+        tie_method=tie_method,
     )
     report = engine.last_connectivity_report or {}
     warning_message = report.get("warning_message")

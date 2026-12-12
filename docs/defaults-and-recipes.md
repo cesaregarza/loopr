@@ -3,7 +3,7 @@
 This page is the shortest path from "the library looks powerful" to "I know
 what to run first."
 
-For the public entrypoint, start in [README.md](../README.md). For the broader
+For the public entrypoint, start in [Getting started](getting-started.md). For the broader
 engine and config reference, see [engines-and-configuration.md](engines-and-configuration.md).
 
 ## Recommended Default

@@ -81,7 +81,14 @@ jobs:
           python -m pip install dist/*.whl
           cd "$(mktemp -d)"
           loopr --version
-          python -m doctest "$GITHUB_WORKSPACE/README.md"
+          python -m doctest "$GITHUB_WORKSPACE/README.md" \
+            "$GITHUB_WORKSPACE/docs/getting-started.md" \
+            "$GITHUB_WORKSPACE/docs/recipes.md" \
+            "$GITHUB_WORKSPACE/docs/when-to-use-loopr.md"
+          loopr demo --output demo.csv
+          loopr check "$GITHUB_WORKSPACE/examples/pickup/matches.csv"
+          loopr rank "$GITHUB_WORKSPACE/examples/pickup/matches.csv" \
+            --as-of 2025-06-02 --output pickup.csv
           python -m loopr.example_data --output-dir example
           loopr rank \
             --matches example/matches.csv \
@@ -92,6 +99,9 @@ jobs:
           python - <<'PYTHON'
           import polars as pl
 
+          demo = pl.read_csv("demo.csv")
+          assert demo.height == 20 and demo["player"][0] == "Jett"
+          assert pl.read_csv("pickup.csv")["player_rank"].to_list() == [1, 2, 2, 2]
           rankings = pl.read_csv("rankings.csv")
           played = pl.read_csv("example/appearances.csv")["entity_id"].unique()
           assert sorted(rankings["entity_id"]) == sorted(played)

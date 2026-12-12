@@ -12,3 +12,4 @@ local
 uv.lock
 .python-version
 .DS_Store
+site

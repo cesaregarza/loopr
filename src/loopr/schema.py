@@ -6,6 +6,8 @@ from dataclasses import dataclass
 
 import polars as pl
 
+from loopr._snapshot import before, timestamp
+
 _MATCH_RENAMES = {
     "event_id": "tournament_id",
     "winner_id": "winner_team_id",
@@ -100,10 +102,15 @@ def prepare_rank_inputs(
     matches: pl.DataFrame,
     participants: pl.DataFrame,
     appearances: pl.DataFrame | None = None,
+    *,
+    as_of: float | str | None = None,
 ) -> NormalizedRankingInputs:
-    """Validate neutral inputs and rename them into the internal schema."""
-    return NormalizedRankingInputs(
-        matches=prepare_matches_frame(matches),
-        participants=prepare_participants_frame(participants),
-        appearances=prepare_appearances_frame(appearances),
+    """Validate and normalize inputs, optionally keeping only results before as_of."""
+    tables = (
+        prepare_matches_frame(matches),
+        prepare_participants_frame(participants),
+        prepare_appearances_frame(appearances),
     )
+    if as_of is not None:
+        tables = before(*tables, timestamp(as_of))
+    return NormalizedRankingInputs(*tables)
