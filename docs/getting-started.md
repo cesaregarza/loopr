@@ -2,10 +2,12 @@
 
 ## Install from a checkout
 
-Use Python 3.10 or later. The commands below assume the checkout containing
-this guide. The upcoming 0.1.0 features include `demo`, `check` and `rank_players`.
+Use Python 3.10 or later. To get the development version with `demo`,
+`check` and `rank_players`, clone the repository and install it locally.
 
 ```bash
+git clone https://github.com/cesaregarza/loopr.git
+cd loopr
 python -m venv .venv
 source .venv/bin/activate
 python -m pip install .

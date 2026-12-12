@@ -31,8 +31,8 @@ a minimum number of events for eligibility.
 
 We analyzed 28,647 decided matches in 665 tournaments from May 13, 2024
 through January 28, 2026. Tournament counts use distinct events in which
-the player had a recorded appearance. The check runs before time decay or tournament weighting and uses
-neither votes nor player scores.
+the player had a recorded appearance. The check runs before time decay or
+tournament weighting and uses neither votes nor player scores.
 
 Only **2,762 matches (9.6%)** had individual appearances recorded for
 both sides. The other 25,885 used registered rosters. A substitute might
@@ -65,4 +65,5 @@ For your own league, use [event tables](../getting-started.md#rank-a-tournament)
 Check appearance coverage first. Before breaking a tie for an invitation,
 [inspect the specific pair](../recipes.md#explain-a-players-rank) and
 [check how often the cutoff changes](../ranking-support.md). If you share
-results, summarize broad groups and omit names, IDs and identifying details.
+results, [export an aggregate summary](../reference.md#export-an-aggregate-report)
+and review small groups for identifying details.

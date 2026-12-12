@@ -64,6 +64,21 @@ Use event tables for comparisons across tournaments. A single CSV of
 winners and losers counts as one event even if games span multiple dates.
 [Aggregate results and a simulated example](case-studies/splatoon-lineups.md)
 
+### Export an aggregate report
+
+```bash
+loopr check examples/pickup/matches.csv --by-activity --summary-json > summary.json
+```
+
+The JSON contains the overall status, check statuses, aggregate metrics
+and optional activity counts. Python callers can use `report.to_summary_dict()`.
+The export omits player names, IDs, group members and diagnostic sample
+rows. Use `--show-groups` separately for local investigation. Review small
+groups before sharing counts that might identify someone.
+
+The check keeps its usual exit codes. A `poor_fit` still produces a JSON
+summary and exits with code 1. Input errors go to standard error.
+
 ### Ranking options
 
 - `method="pagerank"` uses [win and loss graphs](how-loopr-works.md). Try

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import polars as pl
@@ -240,3 +241,41 @@ def test_cli_lineup_method(single_match_neutral_tables, tmp_path):
     ranked = pl.read_csv(output)
     assert ranked.columns == ["player_rank", "entity_id", "score", "exposure"]
     assert ranked["score"].is_sorted(descending=True)
+
+
+def test_check_summary_json_excludes_player_names_and_group_members(tmp_path, capsys):
+    games = tmp_path / "private.csv"
+    games.write_text("winners,losers\nWillow|Pine,Orchid|Fern\n")
+    args = ["check", str(games), "--by-activity", "--summary-json"]
+    assert main(args) == 0
+    output = capsys.readouterr().out
+    assert all(name not in output for name in ("Willow", "Pine", "Orchid", "Fern"))
+    summary = json.loads(output)
+    assert set(summary) == {"overall_status", "checks", "metrics", "activity"}
+    assert summary["overall_status"] == "usable_with_caution"
+    assert summary["checks"]["individual_separation"] == "warn"
+    assert summary["metrics"]["inseparable_group_count"] == 2
+    assert summary["metrics"]["inseparable_player_count"] == 4
+    assert summary["activity"][-1] == {
+        "events": "All", "players": 4, "inseparable": 4, "one_or_two_apart": 0
+    }
+    with pytest.raises(SystemExit) as exc:
+        main([*args, "--show-groups"])
+    assert exc.value.code == 2
+
+
+def test_check_summary_json_excludes_ids_even_when_checks_fail(tmp_path, capsys):
+    results = tmp_path / "results.csv"
+    rosters = tmp_path / "rosters.csv"
+    results.write_text("event_id,match_id,winner_id,loser_id\n83127,91572,40,41\n")
+    rosters.write_text("event_id,group_id,entity_id\n83127,40,81355\n")
+    args = ["check", "--matches", str(results), "--participants", str(rosters)]
+    assert main(args) == 1
+    assert "91572/83127" in capsys.readouterr().out
+    assert main([*args, "--summary-json"]) == 1
+    output = capsys.readouterr().out
+    assert all(key not in output for key in ("91572", "83127", "81355", "detail"))
+    summary = json.loads(output)
+    assert summary["overall_status"] == "poor_fit"
+    assert summary["checks"]["team_rosters"] == "fail"
+    assert summary["activity"] is None

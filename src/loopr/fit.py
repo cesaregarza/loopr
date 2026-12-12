@@ -42,6 +42,38 @@ class DatasetFitReport:
     inseparable_groups: tuple[tuple[int, ...], ...] = ()
     activity: pl.DataFrame | None = None
 
+    def to_summary_dict(self) -> dict[str, Any]:
+        """Return aggregate results without identifiers or diagnostic examples."""
+        # Select safe fields explicitly. Diagnostics can include sample rows,
+        # and the full report also contains the members of every inseparable group.
+        fields = (
+            "player_count",
+            "resolved_match_count",
+            "unique_lineup_count",
+            "median_teammates",
+            "inseparable_player_count",
+            "excluded_player_count",
+            "entity_graph_component_count",
+            "entity_graph_largest_component_size",
+            "entity_graph_largest_component_fraction",
+            "appearance_match_coverage",
+            "resolvable_match_fraction",
+        )
+        metrics = {key: self.metrics.get(key) for key in fields}
+        metrics["inseparable_group_count"] = len(self.inseparable_groups)
+        return {
+            "overall_status": self.overall_status,
+            "checks": {check.name: check.status for check in self.checks},
+            "metrics": metrics,
+            "activity": (
+                self.activity.select(
+                    "events", "players", "inseparable", "one_or_two_apart"
+                ).to_dicts()
+                if self.activity is not None
+                else None
+            ),
+        }
+
     def to_dataframe(self) -> pl.DataFrame:
         """Render checks into a compact tabular report."""
         return pl.DataFrame(

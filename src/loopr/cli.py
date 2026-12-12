@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import json
 import sys
 from pathlib import Path
 
@@ -75,7 +76,13 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Break down teammate separation by the number of events played.",
     )
-    check.add_argument(
+    detail = check.add_mutually_exclusive_group()
+    detail.add_argument(
+        "--summary-json",
+        action="store_true",
+        help="Write aggregate checks to stdout without names, IDs or sample rows.",
+    )
+    detail.add_argument(
         "--show-groups",
         action="store_true",
         help="List teammates who always appeared on the same side.",
@@ -183,6 +190,7 @@ def _check(
     appearances,
     *,
     show_groups: bool,
+    summary_json: bool,
     by_activity: bool,
     names=None,
     as_of=None,
@@ -190,10 +198,13 @@ def _check(
     report = assess_dataset_fit(
         matches, participants, appearances, as_of=as_of, by_activity=by_activity
     )
-    print(report.overall_status)
-    _print_suitability(report, show_groups, names)
-    for item in report.checks:
-        print(f"[{item.status}] {item.name}: {item.detail}")
+    if summary_json:
+        print(json.dumps(report.to_summary_dict(), indent=2, allow_nan=False))
+    else:
+        print(report.overall_status)
+        _print_suitability(report, show_groups, names)
+        for item in report.checks:
+            print(f"[{item.status}] {item.name}: {item.detail}")
     return int(report.overall_status == "poor_fit")
 
 
@@ -233,6 +244,7 @@ def _run(args: argparse.Namespace) -> int:
                 tables.participants,
                 tables.appearances,
                 show_groups=args.show_groups,
+                summary_json=args.summary_json,
                 by_activity=args.by_activity,
                 names=tables.names,
             )
@@ -254,6 +266,7 @@ def _run(args: argparse.Namespace) -> int:
                 appearances,
                 as_of=args.as_of,
                 show_groups=args.show_groups,
+                summary_json=args.summary_json,
                 by_activity=args.by_activity,
             )
         board = rank_entities(

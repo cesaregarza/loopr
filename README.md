@@ -16,7 +16,7 @@ needing individual stats like goals, assists or eliminations.
 ## Quick start
 
 Try the four-tournament demo with Python 3.10+ in a fresh virtual environment.
-These examples use the **0.1.0 development version**. From this checkout, run
+These examples use the [**0.1.0 development version**](docs/getting-started.md#install-from-a-checkout). From this checkout, run
 
 ```bash
 python -m pip install .
@@ -114,7 +114,8 @@ all 5,518 players were connected. Among players recorded in one tournament,
 Among players in two or more, **8.5%** did. Most matches used registered
 rosters, so substitutions may be missing. [Check your schedule](docs/when-to-use-loopr.md) with
 `loopr check --by-activity` before choosing an invitation cutoff.
-Disconnected pools need separate standings.
+Disconnected pools need separate standings. To share counts without
+player IDs, [export an aggregate report](docs/reference.md#export-an-aggregate-report).
 
 ## How well does it work?
 
